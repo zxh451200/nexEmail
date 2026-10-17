@@ -275,12 +275,6 @@ export function MailaccountPasswordDialog({
                       {row.lastUsedAt ? fmt(row.lastUsedAt, i18n.language) : t('mailaccount.password.neverUsed')}
                     </dd>
                   </div>
-                  {row.appPasswordId ? (
-                    <div className="flex min-w-0 gap-1.5 md:col-span-2">
-                      <dt className="shrink-0 text-muted-foreground">{t('mailaccount.password.appPasswordId')}</dt>
-                      <dd className="num break-all text-foreground">{row.appPasswordId}</dd>
-                    </div>
-                  ) : null}
                 </dl>
               </li>
             ))}

@@ -65,7 +65,7 @@ func (s *Service) IssuePassword(ctx context.Context, accountID idgen.ID, f Passw
 
 	if err := gw.SetCredential(ctx, m.StalwartDomainID, m.StalwartAccountID, password); err != nil {
 		wrapped := upstreamErr(err)
-		s.recordSync(ctx, SyncKindPassword, accountID.String(), wrapped)
+		s.recordSync(ctx, SyncKindPassword, accountID.String(), wrapped, password)
 		return nil, wrapped
 	}
 	cipherText, err := secret.Encrypt(password)
@@ -97,7 +97,7 @@ func (s *Service) IssuePassword(ctx context.Context, accountID idgen.ID, f Passw
 	})
 	if err != nil {
 		e := response.Internal().Wrap(err)
-		s.recordSync(ctx, SyncKindPassword, accountID.String(), e)
+		s.recordSync(ctx, SyncKindPassword, accountID.String(), e, password)
 		return nil, e
 	}
 	s.recordSync(ctx, SyncKindPassword, accountID.String(), nil)

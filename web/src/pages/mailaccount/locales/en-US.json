@@ -59,7 +59,7 @@
       "issueFailed": "Failed to rotate the password",
       "once": {
         "title": "This password is shown only once",
-        "warning": "This is the mailbox's single password, shared by webmail and every mail client. Copy or download it now; once this window is closed it can never be shown again, and if it leaks or is lost you can only revoke it and rotate a new one."
+        "warning": "This is the mailbox's single password, shared by webmail and every mail client. Copy or download it now; once this window is closed it can never be shown again. If it leaks or is lost, ask the administrator to reset the password — there is no separate password to revoke."
       },
       "copied": "Copied",
       "copyFailed": "The browser blocked auto-copy. Please select the text and copy it manually.",

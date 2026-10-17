@@ -35,8 +35,11 @@ func generateMailPassword() (string, error) {
 // Provision 在 Stalwart 侧建好域与账号，口令由本模块生成后加密落库、不回传。
 // 成功与失败都会写 mail_sync_log（detail 不含任何凭据），failed 的记录由补偿 worker 重试。
 func (s *Service) Provision(ctx context.Context, accountID idgen.ID) error {
-	err := s.doProvision(ctx, accountID)
-	s.recordSync(ctx, SyncKindProvision, accountID.String(), err)
+	// 台账走的是 safeDetail(err, secrets...)：万一上游把提交进去的口令回显在 detail 里，
+	// 也不能让它落进 mail_sync_log（这个表后台是可读的）。
+	var generated string
+	err := s.doProvision(ctx, accountID, &generated)
+	s.recordSync(ctx, SyncKindProvision, accountID.String(), err, generated)
 	return err
 }
 
@@ -84,7 +87,7 @@ func (s *Service) RetryFromLog(ctx context.Context, tk syncworker.Task) error {
 	if m.isProvisioned() {
 		return nil
 	}
-	err = s.doProvision(cctx, id)
+	err = s.doProvision(cctx, id, nil)
 	if err != nil {
 		return err
 	}
@@ -96,7 +99,7 @@ func (s *Service) RetryFromLog(ctx context.Context, tk syncworker.Task) error {
 //
 // 实测决定了这个形状：社区版一个账号只有一把 Password 凭据，且 x:AppPassword 建不出来，
 // 所以口令在这里生成、随创建请求一次性提交、立刻加密落库；不再有「签发/吊销应用口令」这一步。
-func (s *Service) doProvision(ctx context.Context, accountID idgen.ID) error {
+func (s *Service) doProvision(ctx context.Context, accountID idgen.ID, outSecret *string) error {
 	m, err := s.get(ctx, accountID)
 	if err != nil {
 		return err
@@ -119,6 +122,10 @@ func (s *Service) doProvision(ctx context.Context, accountID idgen.ID) error {
 		return err
 	}
 	defer func() { password = "" }() // 不指望 GC，只是别让明文继续在栈上漂
+	if outSecret != nil {
+		// 交回给调用方做「写台账前的打码」用；除此之外没有任何地方读它。
+		*outSecret = password
+	}
 
 	// 1) 域（= 租户）先就位。
 	domainID, err := gw.EnsureDomain(ctx, domain)
@@ -165,15 +172,18 @@ func (s *Service) doProvision(ctx context.Context, accountID idgen.ID) error {
 }
 
 // recordSync 写一条 mail_sync_log。写台账本身失败只记日志，不影响主流程返回值。
-func (s *Service) recordSync(ctx context.Context, kind, target string, err error) {
+// recordSync 写一条 mail_sync_log。写台账本身失败只记日志，不影响主流程返回值。
+// secrets 是「这次流程刚生成的明文口令」：正常路径上游错误里本来就不含它，
+// 但 detail 是要在后台读的表，所以宁可再做一次打码（纵深防御）。
+func (s *Service) recordSync(ctx context.Context, kind, target string, err error, secrets ...string) {
 	if err != nil && isClientErr(err) {
-		return // 参数/权限问题不进补偿队列
+		return // 参数/权限/冲突类问题不进补偿队列，也不值得占一行
 	}
 	rec := &MailSyncLog{Kind: kind, Target: target, Attempts: 0}
 	if err == nil {
 		rec.Status, rec.Detail = SyncStatusSuccess, "完成"
 	} else {
-		rec.Status, rec.Detail = SyncStatusFailed, safeDetail(err)
+		rec.Status, rec.Detail = SyncStatusFailed, safeDetail(err, secrets...)
 	}
 	if e := s.db.WithContext(ctx).Create(rec).Error; e != nil {
 		s.log.Warn("mailaccount: 写同步日志失败", zap.String("kind", kind), zap.Error(e))
