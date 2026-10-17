@@ -1,0 +1,354 @@
+/**
+ * 阅读区：一封邮件的完整呈现（头部、正文安全渲染、附件、回复/转发）。
+ *
+ * 引用文本从这里取：textHtml 优先、回落 textPlain（都来自 Email/get 的 bodyValues），
+ * 交给 Composer 拼引用块 —— 不在这里做 MIME。
+ */
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { ArrowLeft, Download, File, Forward, MailOpen, MailX, Paperclip, Reply, Star, CornerDownRight } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+import { Can } from '@/framework/auth/Can'
+import { useMock } from '@/framework/request/http'
+import { Button } from '@/framework/ui/button'
+import { cn } from '@/lib/utils'
+import {
+  addressesText,
+  attachmentObjectUrl,
+  displayNameOf,
+  formatBytes,
+  formatFullDate,
+  inlineImageDataUrl,
+  isFlagged,
+  isUnread,
+  keywordsLabel,
+  revokeObjectUrl,
+  type Email,
+  type EmailBodyPart,
+  type Id,
+} from './api'
+import { MailHtmlView } from './MailHtmlView'
+import { ThreadCollapse } from './ThreadCollapse'
+
+export interface ReaderViewProps {
+  email: Email | null
+  /** 当前线程里被折叠的旧邮件（单层折叠：点开后由父组件按需 Email/get 补齐） */
+  collapsed: Email[]
+  collapsedCount: number
+  onExpand?: () => void
+  onSelectCollapsed?: (id: Id) => void
+  onBack?: () => void
+  onReply?: (email: Email, all: boolean) => void
+  onForward?: (email: Email) => void
+  onToggleSeen?: (email: Email, seen: boolean) => void
+  onToggleFlag?: (email: Email, flagged: boolean) => void
+  onMove?: (email: Email, mailboxId: Id) => void
+  trashMailboxId?: Id | null
+  mailboxes?: Array<{ id: Id; name: string }>
+  accountId: Id | null
+  busy?: boolean
+  className?: string
+}
+
+/** 从 bodyValues 取正文：textHtml 优先，回落 textPlain */
+export function pickBodyParts(email: Email | null | undefined): { html: string; text: string } {
+  if (!email) return { html: '', text: '' }
+  const values = email.bodyValues ?? {}
+  const htmlPart = email.htmlBody?.[0] ?? undefined
+  const textPart = email.textBody?.[0] ?? undefined
+  const html = htmlPart ? (values[htmlPart.partId ?? '']?.value ?? '') : ''
+  const text = textPart ? (values[textPart.partId ?? '']?.value ?? '') : ''
+  return { html, text }
+}
+
+/** 内联图片：bodyStructure / textBody / htmlBody 之外的 attachments 里带 cid 的部分 */
+export function inlinePartsOf(email: Email | null | undefined): EmailBodyPart[] {
+  if (!email) return []
+  const all: EmailBodyPart[] = [...(email.attachments ?? []), ...(email.bodyStructure?.subParts ?? [])]
+  return all.filter((p) => !!p.cid && /^image\//i.test(p.type ?? ''))
+}
+
+/** 发件人首字母（仅用于头部头像占位，取显示名或地址的第一个字符） */
+function senderInitial(name: string): string {
+  const s = name.trim()
+  if (!s) return '?'
+  // CJK 名取第一个汉字，拉丁名取首字母大写
+  return /[a-zA-Z]/.test(s[0]) ? s[0].toUpperCase() : s[0]
+}
+
+export function ReaderView({
+  email,
+  collapsed,
+  collapsedCount,
+  onExpand,
+  onSelectCollapsed,
+  onBack,
+  onReply,
+  onForward,
+  onToggleSeen,
+  onToggleFlag,
+  onMove,
+  trashMailboxId,
+  mailboxes = [],
+  accountId,
+  busy,
+  className,
+}: ReaderViewProps) {
+  const { t, i18n } = useTranslation()
+  const mocking = useMock
+
+  const body = useMemo(() => pickBodyParts(email), [email])
+  const inline = useMemo(() => inlinePartsOf(email), [email])
+
+  // 内联图片必须转 data: URL —— sandbox iframe 没有 allow-same-origin，是独立源，
+  // 父页面造的 blob: URL 在里面取不到。
+  const [cidUrls, setCidUrls] = useState<Record<string, string>>({})
+  useEffect(() => {
+    if (!accountId || inline.length === 0) {
+      setCidUrls({})
+      return
+    }
+    let live = true
+    void (async () => {
+      const next: Record<string, string> = {}
+      for (const p of inline) {
+        const key = (p.cid ?? '').replace(/^<|>$/g, '')
+        if (!key || !p.blobId) continue
+        const url = await inlineImageDataUrl(accountId, { blobId: p.blobId, type: p.type, name: p.name ?? `${key}.png` })
+        if (url) next[key] = url
+      }
+      if (live) setCidUrls(next)
+    })()
+    return () => {
+      live = false
+    }
+  }, [accountId, inline])
+
+  const resolveCid = useCallback(
+    (cid: string): string | null => cidUrls[cid.replace(/^<|>$/g, '')] ?? null,
+    [cidUrls],
+  )
+
+  const attachments = useMemo(() => {
+    const list = [...(email?.attachments ?? []), ...(email?.bodyStructure?.subParts ?? [])]
+    return list.filter((p) => p.blobId && !p.cid && !/^text\//i.test(p.type ?? ''))
+  }, [email])
+
+  // 附件下载也只能走 axios：浏览器导航带不上 NexAdmin 的 Authorization 头。
+  const downloadAttachment = useCallback(
+    async (att: EmailBodyPart) => {
+      if (!accountId) return
+      try {
+        const url = await attachmentObjectUrl(accountId, att)
+        if (!url) {
+          toast.info(t('mail.reader.downloadNeedsBackend'))
+          return
+        }
+        const a = document.createElement('a')
+        a.href = url
+        a.download = att.name ?? String(att.blobId)
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        revokeObjectUrl(url)
+      } catch {
+        toast.error(t('mail.reader.downloadFailed'))
+      }
+    },
+    [accountId, t],
+  )
+
+  if (!email) {
+    return (
+      <div className={cn('flex h-full items-center justify-center p-6 text-sm text-muted-foreground', className)}>
+        {t('mail.reader.selectHint')}
+      </div>
+    )
+  }
+
+  const sender = email.from?.[0]
+  const seen = !isUnread(email)
+  const flagged = isFlagged(email)
+  const senderName = displayNameOf(sender, t('mail.list.unknownSender'))
+
+  return (
+    <article
+      className={cn(
+        // 换邮件时由父层用 key 重建，这里只播一次淡入 + 轻微上移
+        'flex h-full min-h-0 flex-col gap-3 p-2 animate-in fade-in slide-in-from-bottom-2 duration-300 motion-reduce:animate-none md:p-3',
+        className,
+      )}
+    >
+      <header className="card-edge shrink-0 rounded-xl border border-border bg-card p-3 md:p-4">
+        <div className="flex items-start gap-2 md:gap-3">
+          {onBack ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-11 w-11 shrink-0 md:hidden"
+              aria-label={t('mail.action.back')}
+              onClick={onBack}
+            >
+              <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+            </Button>
+          ) : null}
+          <span
+            aria-hidden="true"
+            className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-brand-gradient text-sm font-semibold text-primary-foreground shadow-sm"
+          >
+            {senderInitial(senderName)}
+          </span>
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate text-base font-semibold text-foreground md:text-lg">{email.subject || t('mail.list.noSubject')}</h2>
+            <p className="mt-1 truncate text-sm text-foreground">{senderName}</p>
+            <p className="mt-0.5 truncate text-xs text-muted-foreground">
+              {t('mail.field.to')}: {addressesText(email.to, t('mail.list.unknownRecipient'))}
+            </p>
+          </div>
+          <div className="flex shrink-0 flex-col items-end gap-1">
+            {keywordsLabel(email.keywords, t).length > 0 ? (
+              <div className="flex flex-wrap justify-end gap-1">
+                {keywordsLabel(email.keywords, t).map((label) => (
+                  <span key={label} className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                    {label}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            <time className="num text-xs text-muted-foreground">{formatFullDate(email.receivedAt, i18n.language)}</time>
+            <span className="num text-xs text-muted-foreground">{formatBytes(email.size)}</span>
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-1 border-t border-border/60 pt-3">
+          <Can perm="mail:use">
+            <Button type="button" size="sm" variant="outline" className="h-11 md:h-9" onClick={() => onReply?.(email, false)} disabled={busy}>
+              <Reply className="me-1 h-4 w-4" aria-hidden="true" />
+              {t('mail.action.reply')}
+            </Button>
+            <Button type="button" size="sm" variant="outline" className="h-11 md:h-9" onClick={() => onReply?.(email, true)} disabled={busy}>
+              <CornerDownRight className="me-1 h-4 w-4" aria-hidden="true" />
+              {t('mail.action.replyAll')}
+            </Button>
+            <Button type="button" size="sm" variant="outline" className="h-11 md:h-9" onClick={() => onForward?.(email)} disabled={busy}>
+              <Forward className="me-1 h-4 w-4" aria-hidden="true" />
+              {t('mail.action.forward')}
+            </Button>
+          </Can>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-11 w-11 md:h-9 md:w-9"
+            aria-pressed={flagged}
+            aria-label={flagged ? t('mail.action.unstar') : t('mail.action.star')}
+            onClick={() => onToggleFlag?.(email, !flagged)}
+          >
+            <Star className={cn('h-4 w-4', flagged && 'fill-current text-warning')} aria-hidden="true" />
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-11 w-11 md:h-9 md:w-9"
+            aria-pressed={seen}
+            aria-label={seen ? t('mail.action.markUnread') : t('mail.action.markRead')}
+            onClick={() => onToggleSeen?.(email, !seen)}
+          >
+            {seen ? <MailX className="h-4 w-4" aria-hidden="true" /> : <MailOpen className="h-4 w-4" aria-hidden="true" />}
+          </Button>
+          {onMove && mailboxes.length > 0 ? (
+            <select
+              aria-label={t('mail.action.moveTo')}
+              className="h-11 min-w-32 rounded-md border border-input bg-background px-2 text-sm text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none md:h-9"
+              value=""
+              onChange={(e) => {
+                const id = e.target.value
+                if (id) onMove(email, id)
+              }}
+            >
+              <option value="">{t('mail.action.moveTo')}</option>
+              {mailboxes
+                .filter((mb) => mb.id !== trashMailboxId)
+                .map((mb) => (
+                  <option key={mb.id} value={mb.id}>
+                    {mb.name}
+                  </option>
+                ))}
+              {trashMailboxId ? (
+                <option value={trashMailboxId}>{t('mail.action.moveToTrash')}</option>
+              ) : null}
+            </select>
+          ) : null}
+        </div>
+      </header>
+
+      {collapsedCount > 0 ? (
+        <ThreadCollapse emails={collapsed} count={collapsedCount} onSelect={onSelectCollapsed} onExpand={onExpand} />
+      ) : null}
+
+      <div className="card-edge min-h-0 flex-1 overflow-y-auto rounded-xl border border-border bg-card p-3 md:p-4">
+        <MailHtmlView
+          html={body.html}
+          text={body.text}
+          senderEmail={sender?.email ?? null}
+          resolveCid={resolveCid}
+          title={email.subject || t('mail.reader.htmlTitle')}
+        />
+
+        {attachments.length > 0 ? (
+          <section className="mt-4" aria-label={t('mail.reader.attachments')}>
+            <h3 className="mb-2 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+              {t('mail.reader.attachments')} ({attachments.length})
+            </h3>
+            <ul className="grid grid-cols-1 gap-2 md:grid-cols-2">
+              {attachments.map((att, i) => {
+                const cls =
+                  'flex min-h-11 w-full items-center gap-2 rounded-xl border border-border bg-background/60 px-3 py-2 text-start text-sm text-foreground transition-colors hover:border-primary/40 hover:bg-muted motion-reduce:transition-none'
+                const inner = (
+                  <>
+                    <File className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 truncate">{att.name || t('mail.reader.unnamedAttachment')}</span>
+                    <span className="num shrink-0 text-xs text-muted-foreground">{formatBytes(att.size)}</span>
+                    <Download className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  </>
+                )
+                // mock 模式下二进制不走 axios adapter，<a href> 一定是 404：这里给出可见说明，不留死链
+                if (mocking || !accountId) {
+                  return (
+                    <li key={`${att.blobId}-${i}`}>
+                      <button
+                        type="button"
+                        className={cls}
+                        onClick={() => toast.info(t('mail.reader.downloadNeedsBackend'))}
+                        title={t('mail.reader.downloadNeedsBackend')}
+                      >
+                        {inner}
+                      </button>
+                    </li>
+                  )
+                }
+                return (
+                  <li key={`${att.blobId}-${i}`}>
+                    <button
+                      type="button"
+                      className={cls}
+                      onClick={() => void downloadAttachment(att)}
+                      title={att.name ?? undefined}
+                    >
+                      {inner}
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
+        ) : null}
+      </div>
+    </article>
+  )
+}
+
+export default ReaderView

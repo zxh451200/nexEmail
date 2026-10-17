@@ -1,0 +1,45 @@
+{
+  "maildomain": {
+    "menu": "Mail domains",
+    "description": "Manage mail domains and check MX / SPF / DKIM / DMARC records",
+    "searchPlaceholder": "Search domain or remark",
+    "empty": "No domains yet",
+    "action": {
+      "add": "Add domain",
+      "edit": "Edit domain",
+      "check": "Check"
+    },
+    "check": {
+      "title": "Domain health check",
+      "dkimSelector": "DKIM selector",
+      "expect": "Expected",
+      "found": "Found",
+      "pass": "OK",
+      "missing": "Missing",
+      "running": "Checking…",
+      "rerun": "Re-run check",
+      "start": "Run check",
+      "history": "These are the previously stored results; nothing was re-queried yet.",
+      "retry": "Retry",
+      "failed": "The check did not finish. Please retry later.",
+      "failedTitle": "Check failed",
+      "empty": "No check results yet",
+      "emptyHint": "Use the button below to run the MX / SPF / DKIM / DMARC checks.",
+      "total": "Checks",
+      "passCount": "Passed",
+      "missingCount": "Missing or wrong",
+      "passRate": "Pass rate",
+      "checkedAt": "Checked at"
+    },
+    "field": {
+      "domain": "Domain",
+      "dkimSelector": "DKIM selector",
+      "checkedAt": "Last checked",
+      "checkResult": "Check result",
+      "remark": "Remark"
+    },
+    "validation": {
+      "domainRequired": "Domain is required"
+    }
+  }
+}

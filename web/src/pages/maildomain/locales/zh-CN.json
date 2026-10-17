@@ -1,0 +1,45 @@
+{
+  "maildomain": {
+    "menu": "邮箱域名",
+    "description": "维护企业邮箱域，并检查 MX / SPF / DKIM / DMARC 等解析记录",
+    "searchPlaceholder": "搜索域名或备注",
+    "empty": "暂无域名",
+    "action": {
+      "add": "新增域名",
+      "edit": "编辑域名",
+      "check": "体检"
+    },
+    "check": {
+      "title": "域名体检",
+      "dkimSelector": "DKIM 选择器",
+      "expect": "应该是",
+      "found": "实际查到",
+      "pass": "通过",
+      "missing": "缺失",
+      "running": "体检中…",
+      "rerun": "重新体检",
+      "start": "开始体检",
+      "history": "下面是上次体检留下的结果，尚未重新查询。",
+      "retry": "重试",
+      "failed": "体检没有跑完，请稍后重试。",
+      "failedTitle": "体检失败",
+      "empty": "还没有体检结果",
+      "emptyHint": "用下方按钮跑一次 MX / SPF / DKIM / DMARC 检查。",
+      "total": "检查项",
+      "passCount": "通过",
+      "missingCount": "缺失或不一致",
+      "passRate": "通过率",
+      "checkedAt": "检查时间"
+    },
+    "field": {
+      "domain": "域名",
+      "dkimSelector": "DKIM 选择器",
+      "checkedAt": "最近体检时间",
+      "checkResult": "体检结果",
+      "remark": "备注"
+    },
+    "validation": {
+      "domainRequired": "域名不能为空"
+    }
+  }
+}

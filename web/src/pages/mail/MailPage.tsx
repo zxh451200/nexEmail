@@ -1,0 +1,748 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertOctagon, Archive, CheckCheck, CornerDownRight, Folder, Inbox, MailOpen, Plus, RefreshCw, Search, Star, Trash2, X } from 'lucide-react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+import { Can } from '@/framework/auth/Can'
+import { useConfirm } from '@/framework/components/ConfirmDialog'
+import { DataTable, type Column } from '@/framework/components/DataTable'
+import { EmptyState } from '@/framework/components/EmptyState'
+import { FilterBar } from '@/framework/components/FilterBar'
+import { PageContainer, PageHeader } from '@/framework/components/PageHeader'
+import { ResponsiveDialog } from '@/framework/components/ResponsiveDialog'
+import { Button } from '@/framework/ui/button'
+import { Input } from '@/framework/ui/input'
+import { useIsMobile } from '@/framework/hooks/use-mobile'
+import { cn } from '@/lib/utils'
+import {
+  accountIdFromSession,
+  addressesText,
+  displayNameOf,
+  formatBytes,
+  formatReceivedAt,
+  isFlagged,
+  isUnread,
+  roleKeyOfMailbox,
+  useJmapSession,
+  useMailAccounts,
+  type Email,
+  type Id,
+  type Mailbox,
+} from './api'
+import {
+  EMAIL_LIST_PROPERTIES,
+  destroyEmails,
+  getIdentities,
+  emailChanges,
+  flaggedPatch,
+  getMailboxes,
+  getEmails,
+  getThreads,
+  mailboxChanges,
+  moveEmails,
+  queryEmails,
+  seenPatch,
+  setEmailKeywords,
+  POLL_INTERVAL_MS,
+  type KeywordsPatch,
+} from './jmap'
+import type { ThreadEmailInput, ThreadRow } from './threads'
+import { buildThreadTrees, threadRows } from './threads'
+import ReaderView, { pickBodyParts } from './ReaderView'
+import Composer, { type ComposerSeed } from './Composer'
+import OooCard from './OooCard'
+
+interface Filters {
+  keyword: string
+  from: string
+  unreadOnly: boolean
+  hasAttachment: boolean
+  after: string
+  before: string
+}
+
+const EMPTY_FILTERS: Filters = { keyword: '', from: '', unreadOnly: false, hasAttachment: false, after: '', before: '' }
+
+const PAGE_SIZE = 30
+
+function MailboxRail({
+  mailboxes,
+  activeId,
+  loading,
+  onSelect,
+}: {
+  mailboxes: Mailbox[]
+  activeId: Id | null
+  loading: boolean
+  onSelect: (id: Id) => void
+}) {
+  const { t } = useTranslation()
+  if (loading && mailboxes.length === 0) {
+    return (
+      <div className="flex flex-col gap-1 p-2">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="h-10 animate-pulse rounded-lg border-s-2 border-transparent bg-muted/70" />
+        ))}
+      </div>
+    )
+    }
+  return (
+    <nav aria-label={t('mail.nav.mailboxes')} className="flex flex-col gap-1 p-2">
+      <p className="px-2 pt-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{t('mail.nav.mailboxes')}</p>
+      {mailboxes.map((mb) => {
+        const active = mb.id === activeId
+        const roleKey = roleKeyOfMailbox(mb)
+        const unread = mb.unreadEmails ?? 0
+        return (
+          <button
+            key={mb.id}
+            type="button"
+            onClick={() => onSelect(mb.id)}
+            aria-current={active ? 'page' : undefined}
+            className={cn(
+              // 活动条始终占位（inactive 用透明边），切换文件夹时只有颜色换档，不会有位移
+              'flex min-h-11 w-full items-center gap-2 rounded-lg border-s-2 px-3 py-2 text-start text-sm',
+              'transition-colors motion-reduce:transition-none motion-reduce:animate-none',
+              active
+                ? 'border-primary bg-primary/10 font-medium text-primary'
+                : 'border-transparent text-foreground hover:bg-muted',
+            )}
+          >
+            {roleKey === 'mail.role.inbox' ? (
+              <Inbox className={cn('h-4 w-4 shrink-0', !active && 'text-muted-foreground')} aria-hidden="true" />
+            ) : (
+              <Folder className={cn('h-4 w-4 shrink-0', !active && 'text-muted-foreground')} aria-hidden="true" />
+            )}
+            <span className="min-w-0 flex-1 truncate">{roleKey ? t(roleKey) : mb.name}</span>
+            {unread > 0 ? (
+              <span
+                className={cn(
+                  'num shrink-0 rounded-full px-1.5 py-0.5 text-[11px] transition-colors motion-reduce:transition-none',
+                  active ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground',
+                )}
+              >
+                {unread}
+              </span>
+            ) : null}
+          </button>
+        )
+      })}
+    </nav>
+  )
+}
+
+export default function MailPage() {
+  const { t, i18n } = useTranslation()
+  const isMobile = useIsMobile()
+  const qc = useQueryClient()
+  const confirm = useConfirm()
+
+  const accounts = useMailAccounts()
+  const session = useJmapSession()
+  const accountId = useMemo(
+    () => accountIdFromSession(session.data, accounts.data?.[0]?.accountId),
+    [session.data, accounts.data],
+  )
+
+  const [mailboxId, setMailboxId] = useState<Id | null>(null)
+  const [page, setPage] = useState(1)
+  const [draftFilters, setDraftFilters] = useState<Filters>(EMPTY_FILTERS)
+  const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS)
+  const [selected, setSelected] = useState<string[]>([])
+  const [openEmailId, setOpenEmailId] = useState<Id | null>(null)
+  const [composerOpen, setComposerOpen] = useState(false)
+  const [composerSeed, setComposerSeed] = useState<ComposerSeed>({})
+  const [oooOpen, setOooOpen] = useState(false)
+  const stateRef = useRef<{ email: string | null; mailbox: string | null }>({ email: null, mailbox: null })
+
+  const mailboxesQ = useQuery({
+    queryKey: ['mail', 'mailboxes', accountId],
+    enabled: !!accountId,
+    queryFn: () => getMailboxes(accountId!),
+    staleTime: 60_000,
+  })
+  const mailboxes = useMemo(() => mailboxesQ.data ?? [], [mailboxesQ.data])
+
+  useEffect(() => {
+    if (mailboxId || mailboxes.length === 0) return
+    const inbox = mailboxes.find((mb) => (mb.role ?? '').toLowerCase() === 'inbox') ?? mailboxes[0]
+    setMailboxId(inbox.id)
+  }, [mailboxes, mailboxId])
+
+  const byId = useMemo(() => new Map(mailboxes.map((mb) => [mb.id, mb])), [mailboxes])
+  const roleOf = useCallback(
+    (role: string) => mailboxes.find((mb) => (mb.role ?? '').toLowerCase() === role) ?? null,
+    [mailboxes],
+  )
+  const draftsMailbox = roleOf('drafts')
+  const trashMailbox = roleOf('trash')
+  const archiveMailbox = roleOf('archive')
+  const sentMailbox = roleOf('sent')
+
+  const filterCondition = useMemo(() => {
+    if (!mailboxId) return null
+    const cond: Record<string, unknown> = { inMailbox: mailboxId }
+    if (filters.unreadOnly) cond.unseen = true
+    if (filters.hasAttachment) cond.attached = true
+    if (filters.from.trim()) cond.from = filters.from.trim()
+    if (filters.after) cond.after = filters.after
+    if (filters.before) cond.before = filters.before
+    const kw = filters.keyword.trim()
+    if (kw) cond.text = kw
+    return cond
+  }, [mailboxId, filters])
+
+  const queryQ = useQuery({
+    queryKey: ['mail', 'query', accountId, mailboxId, filters, page],
+    enabled: !!accountId && !!filterCondition,
+    queryFn: () =>
+      queryEmails(accountId!, filterCondition!, {
+        position: (page - 1) * PAGE_SIZE,
+        limit: PAGE_SIZE,
+      }),
+  })
+
+  const listQ = useQuery({
+    queryKey: ['mail', 'list', accountId, queryQ.data?.ids, mailboxId],
+    enabled: !!accountId && !!queryQ.data && queryQ.data.ids.length > 0,
+    queryFn: () => getEmails(accountId!, queryQ.data!.ids, { properties: EMAIL_LIST_PROPERTIES, fetchBodyValues: false }),
+  })
+
+  const emails = useMemo(() => listQ.data ?? [], [listQ.data])
+
+  // 线程树：Thread/get 只给扁平 id，父子关系在这里按 references/inReplyTo 自己建
+  const threadIds = useMemo(
+    () => [...new Set(emails.map((e) => e.threadId).filter((x): x is string => !!x))],
+    [emails],
+  )
+  const threadsQ = useQuery({
+    queryKey: ['mail', 'threads', accountId, threadIds],
+    enabled: !!accountId && threadIds.length > 0,
+    queryFn: () => getThreads(accountId!, threadIds),
+    staleTime: 30_000,
+  })
+
+  const rows: ThreadRow[] = useMemo(() => {
+    const trees = buildThreadTrees(emails as ThreadEmailInput[])
+    const out = threadRows(trees)
+    // 同一线程可能只有一封进了当前页：其余 id 从 Thread/get 补齐，保证计数正确
+    const byThread: Record<string, string[]> = {}
+    for (const th of threadsQ.data ?? []) byThread[th.id] = th.emailIds
+    return out.map((r) => {
+      const all = byThread[r.threadId]
+      if (!all || all.length <= r.allEmailIds.length) return r
+      const missing = all.filter((id) => !r.allEmailIds.includes(id))
+      return {
+        ...r,
+        allEmailIds: [...r.allEmailIds, ...missing],
+        collapsedEmailIds: [...r.collapsedEmailIds, ...missing],
+        collapsedCount: r.collapsedCount + missing.length,
+        hasChildren: true,
+      }
+    })
+  }, [emails, threadsQ.data])
+
+  const emailById = useMemo(() => new Map(emails.map((e) => [e.id, e])), [emails])
+  const openEmail = openEmailId ? emailById.get(openEmailId) ?? null : null
+
+  const readQ = useQuery({
+    queryKey: ['mail', 'email', accountId, openEmailId],
+    enabled: !!accountId && !!openEmailId,
+    queryFn: () => getEmails(accountId!, [openEmailId!]),
+    staleTime: 30_000,
+  })
+  const detail = readQ.data?.[0] ?? openEmail
+
+  // 发件身份：EmailSubmission/set 必须带 identityId
+  const identitiesQ = useQuery({
+    queryKey: ['mail', 'identities', accountId],
+    enabled: !!accountId,
+    queryFn: () => getIdentities(accountId!),
+    staleTime: 5 * 60_000,
+  })
+  const identityId = identitiesQ.data?.[0]?.id ?? null
+
+  const openRow = useMemo(() => (openEmailId ? rows.find((r) => r.allEmailIds.includes(openEmailId)) ?? null : null), [rows, openEmailId])
+
+  // 折叠的旧邮件可能不在当前页的列表里：点开时按线程整取（单层折叠）
+  const [threadCache, setThreadCache] = useState<Record<Id, Email>>({})
+  const collapsedForReader = useMemo(() => {
+    if (!openRow) return []
+    return openRow.collapsedEmailIds
+      .map((id) => threadCache[id] ?? emailById.get(id))
+      .filter((e): e is Email => !!e && e.id !== openEmailId)
+  }, [openRow, emailById, threadCache, openEmailId])
+
+  const expandThread = useCallback(async () => {
+    if (!accountId || !openRow) return
+    const missing = openRow.allEmailIds.filter((id) => !emailById.has(id) && !threadCache[id])
+    if (missing.length === 0) return
+    try {
+      const got = await getEmails(accountId, missing, { properties: EMAIL_LIST_PROPERTIES, fetchBodyValues: false })
+      setThreadCache((cache) => {
+        const next = { ...cache }
+        for (const e of got) next[e.id] = e
+        return next
+      })
+    } catch {
+      toast.error(t('mail.toast.actionFailed'))
+    }
+  }, [accountId, openRow, emailById, threadCache, t])
+
+  const refresh = useCallback(async () => {
+    await qc.invalidateQueries({ queryKey: ['mail'] })
+  }, [qc])
+
+  // 轮询增量：一期没有推送，靠 Email/changes + Mailbox/changes
+  useEffect(() => {
+    if (!accountId) return
+    let alive = true
+    const tick = async () => {
+      try {
+        const [e, m] = await Promise.all([
+          emailChanges(accountId, stateRef.current.email),
+          mailboxChanges(accountId, stateRef.current.mailbox),
+        ])
+        if (!alive) return
+        stateRef.current = { email: e.newState ?? stateRef.current.email, mailbox: m.newState ?? stateRef.current.mailbox }
+        const changed = [...(e.new ?? []), ...(e.updated ?? [])].length > 0 || (e.destroyed ?? []).length > 0
+        if (changed) await refresh()
+      } catch {
+        // 轮询失败静默：下一次 tick 会再来，不打扰用户
+      }
+    }
+    void tick()
+    const timer = window.setInterval(() => void tick(), POLL_INTERVAL_MS)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [accountId, refresh])
+
+  const patchKeywords = async (ids: string[], patch: KeywordsPatch) => {
+    if (!accountId || ids.length === 0) return
+    try {
+      await setEmailKeywords(accountId, ids, patch)
+      await refresh()
+    } catch {
+      toast.error(t('mail.toast.actionFailed'))
+    }
+  }
+
+  const moveTo = async (ids: string[], target: Id | null) => {
+    if (!accountId || !target || ids.length === 0) return
+    try {
+      await moveEmails(accountId, ids, target)
+      await refresh()
+      toast.success(t('mail.toast.moved'))
+    } catch {
+      toast.error(t('mail.toast.actionFailed'))
+    }
+  }
+
+  const destroy = async (ids: string[]) => {
+    if (!accountId || ids.length === 0) return
+    if (!(await confirm({ destructive: true, title: t('mail.action.delete'), description: t('mail.confirm.delete') }))) return
+    try {
+      await destroyEmails(accountId, ids)
+      setSelected([])
+      if (openEmailId && ids.includes(openEmailId)) setOpenEmailId(null)
+      await refresh()
+      toast.success(t('mail.toast.deleted'))
+    } catch {
+      toast.error(t('mail.toast.actionFailed'))
+    }
+  }
+
+  const openThread = async (row: ThreadRow) => {
+    const id = row.primaryEmailId
+    setOpenEmailId(id)
+    if (!accountId) return
+    const hit = emailById.get(id)
+    if (hit && isUnread(hit)) void setEmailKeywords(accountId, [id], seenPatch(true)).then(refresh).catch(() => undefined)
+  }
+
+  const startCompose = (seed: ComposerSeed) => {
+    setComposerSeed(seed)
+    setComposerOpen(true)
+  }
+
+  const reply = (email: Email, all: boolean) => {
+    const body = pickBodyParts(email)
+    const sender = email.from?.[0] ?? null
+    const to: Array<{ name?: string | null; email?: string | null }> = all
+      ? [...(email.from ?? []), ...(email.to ?? []), ...(email.cc ?? [])].filter((a) => a.email && a.email !== sender?.email)
+      : sender
+        ? [sender]
+        : []
+    startCompose({
+      to: to.map((a) => ({ name: a.name ?? undefined, email: a.email ?? '' })),
+      subject: (email.subject ?? '').startsWith('Re:') ? email.subject ?? '' : `Re: ${email.subject ?? ''}`,
+      replyTo: {
+        messageId: email.messageId,
+        references: email.references,
+        threadId: email.threadId ?? null,
+        subject: email.subject,
+        sender,
+        receivedAt: email.receivedAt,
+        html: body.html || undefined,
+        text: body.text || undefined,
+      },
+      keywords: { '\\Answered': true },
+    })
+  }
+
+  const forward = (email: Email) => {
+    const body = pickBodyParts(email)
+    startCompose({
+      subject: (email.subject ?? '').startsWith('Fwd:') ? email.subject ?? '' : `Fwd: ${email.subject ?? ''}`,
+      replyTo: {
+        threadId: email.threadId ?? null,
+        subject: email.subject,
+        sender: email.from?.[0] ?? null,
+        receivedAt: email.receivedAt,
+        html: body.html || undefined,
+        text: body.text || undefined,
+      },
+      keywords: { '\\Forwarded': true },
+    })
+  }
+
+  const columns: Column<ThreadRow>[] = [
+    {
+      key: 'subject',
+      title: t('mail.field.subject'),
+      mobile: 'title',
+      render: (r) => {
+        const e = emailById.get(r.primaryEmailId)
+        const unread = isUnread(e)
+        const reading = r.primaryEmailId === openEmailId
+        return (
+          <span className="flex min-w-0 items-center gap-2">
+            {r.hasChildren ? <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" /> : null}
+            {isFlagged(e) ? <Star className="h-3.5 w-3.5 shrink-0 fill-current text-warning" aria-hidden="true" /> : null}
+            {unread ? <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-info" /> : null}
+            {/* 阅读中的那封：一条 border-primary 活动条 + 淡底，内边距固定，换档时只换颜色 */}
+            <span
+              className={cn(
+                'min-w-0 truncate rounded-e-full py-0.5 ps-2 pe-2 transition-colors motion-reduce:transition-none',
+                reading ? 'border-s-2 border-primary bg-primary/10 text-primary' : unread ? 'font-medium text-foreground' : 'text-muted-foreground',
+              )}
+            >
+              {e?.subject || t('mail.list.noSubject')}
+            </span>
+            {r.collapsedCount > 0 ? (
+              <span className="num shrink-0 rounded-full bg-muted px-1.5 text-[11px] text-muted-foreground">{r.collapsedCount + 1}</span>
+            ) : null}
+          </span>
+        )
+      },
+    },
+    {
+      key: 'from',
+      title: t('mail.field.from'),
+      mobile: 'sub',
+      render: (r) => {
+        const e = emailById.get(r.primaryEmailId)
+        return (
+          <span
+            className={cn(
+              'truncate transition-colors motion-reduce:transition-none',
+              r.primaryEmailId === openEmailId ? 'text-primary' : isUnread(e) ? 'font-medium text-foreground' : 'text-muted-foreground',
+            )}
+          >
+            {displayNameOf(e?.from?.[0], t('mail.list.unknownSender'))}
+          </span>
+        )
+      },
+    },
+    {
+      key: 'preview',
+      title: t('mail.field.preview'),
+      mobile: 'hidden',
+      render: (r) => {
+        const e = emailById.get(r.primaryEmailId)
+        const text = e?.preview || addressesText(e?.to)
+        return (
+          <span className={cn('line-clamp-1', r.primaryEmailId === openEmailId ? 'text-primary' : 'text-muted-foreground')}>{text}</span>
+        )
+      },
+    },
+    {
+      key: 'size',
+      title: t('mail.field.size'),
+      mobile: 'hidden',
+      render: (r) => <span className="num text-xs text-muted-foreground">{formatBytes(emailById.get(r.primaryEmailId)?.size)}</span>,
+    },
+    {
+      key: 'receivedAt',
+      title: t('mail.field.receivedAt'),
+      mobile: 'sub',
+      width: 110,
+      render: (r) => <span className="num whitespace-nowrap">{formatReceivedAt(emailById.get(r.primaryEmailId)?.receivedAt, i18n.language)}</span>,
+    },
+  ]
+
+  const chips: Array<{ key: string; label: string; on: boolean; toggle: () => void }> = [
+    { key: 'unread', label: t('mail.filter.unread'), on: filters.unreadOnly, toggle: () => setFilters((f) => ({ ...f, unreadOnly: !f.unreadOnly })) },
+    { key: 'attach', label: t('mail.filter.attachment'), on: filters.hasAttachment, toggle: () => setFilters((f) => ({ ...f, hasAttachment: !f.hasAttachment })) },
+  ]
+
+  const listNode = (
+    <div className="flex min-h-0 flex-col gap-2">
+      <FilterBar
+        onSearch={() => {
+          setPage(1)
+          setSelected([])
+        }}
+        onReset={() => {
+          setDraftFilters(EMPTY_FILTERS)
+          setFilters(EMPTY_FILTERS)
+          setPage(1)
+        }}
+      >
+        <Input
+          className="md:w-48"
+          aria-label={t('common.keyword')}
+          value={draftFilters.keyword}
+          onChange={(e) => setDraftFilters((d) => ({ ...d, keyword: e.target.value }))}
+          placeholder={t('mail.search.keyword')}
+        />
+        <Input
+          className="md:w-40"
+          aria-label={t('mail.field.from')}
+          value={draftFilters.from}
+          onChange={(e) => setDraftFilters((d) => ({ ...d, from: e.target.value }))}
+          placeholder={t('mail.search.sender')}
+        />
+        <Input
+          className="md:w-40"
+          type="date"
+          aria-label={t('mail.search.after')}
+          value={draftFilters.after ? draftFilters.after.slice(0, 10) : ''}
+          onChange={(e) => setDraftFilters((d) => ({ ...d, after: e.target.value ? new Date(`${e.target.value}T00:00:00`).toISOString() : '' }))}
+        />
+        <Input
+          className="md:w-40"
+          type="date"
+          aria-label={t('mail.search.before')}
+          value={draftFilters.before ? draftFilters.before.slice(0, 10) : ''}
+          onChange={(e) => setDraftFilters((d) => ({ ...d, before: e.target.value ? new Date(`${e.target.value}T23:59:59`).toISOString() : '' }))}
+        />
+        <Button type="button" variant="outline" onClick={() => setFilters(draftFilters)}>
+          <Search className="me-2 h-4 w-4" aria-hidden="true" />
+          {t('common.search')}
+        </Button>
+      </FilterBar>
+
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/30 px-2 py-2">
+        {chips.map((c) => (
+          <button
+            key={c.key}
+            type="button"
+            aria-pressed={c.on}
+            onClick={c.toggle}
+            className={cn(
+              'min-h-9 rounded-full border px-3 text-xs transition-colors motion-reduce:transition-none',
+              c.on
+                ? 'border-primary/60 bg-primary/10 font-medium text-primary'
+                : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground',
+            )}
+          >
+            {c.label}
+          </button>
+        ))}
+        <Button type="button" variant="ghost" size="sm" className="h-9" onClick={() => void refresh()}>
+          <RefreshCw className="me-1 h-4 w-4" aria-hidden="true" />
+          {t('mail.action.refresh')}
+        </Button>
+      </div>
+
+      <DataTable
+        columns={columns}
+        data={rows}
+        rowKey={(r) => r.primaryEmailId}
+        loading={queryQ.isFetching || listQ.isFetching}
+        pagination={{
+          page,
+          pageSize: PAGE_SIZE,
+          total: queryQ.data?.total ?? 0,
+          onChange: (p) => {
+            setPage(p)
+            setSelected([])
+          },
+        }}
+        selection={{ selected, onChange: setSelected }}
+        onRowClick={(r) => void openThread(r)}
+        emptyText={accountId ? t('mail.list.empty') : t('mail.list.noAccount')}
+        batchActions={(ids) => (
+          <Can perm="mail:use">
+            <div className="flex flex-wrap items-center gap-1">
+              <Button type="button" size="sm" variant="outline" onClick={() => void patchKeywords(ids, seenPatch(true))}>
+                <CheckCheck className="me-1 h-4 w-4" aria-hidden="true" />
+                {t('mail.action.markRead')}
+              </Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => void patchKeywords(ids, seenPatch(false))}>
+                <MailOpen className="me-1 h-4 w-4" aria-hidden="true" />
+                {t('mail.action.markUnread')}
+              </Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => void patchKeywords(ids, flaggedPatch(true))}>
+                <Star className="me-1 h-4 w-4" aria-hidden="true" />
+                {t('mail.action.star')}
+              </Button>
+              {archiveMailbox ? (
+                <Button type="button" size="sm" variant="outline" onClick={() => void moveTo(ids, archiveMailbox.id)}>
+                  <Archive className="me-1 h-4 w-4" aria-hidden="true" />
+                  {t('mail.action.archive')}
+                </Button>
+              ) : null}
+              {trashMailbox ? (
+                <Button type="button" size="sm" variant="outline" onClick={() => void moveTo(ids, trashMailbox.id)}>
+                  <Trash2 className="me-1 h-4 w-4" aria-hidden="true" />
+                  {t('mail.action.moveToTrash')}
+                </Button>
+              ) : null}
+              <Button type="button" size="sm" variant="destructive" onClick={() => void destroy(ids)}>
+                <AlertOctagon className="me-1 h-4 w-4" aria-hidden="true" />
+                {t('mail.action.delete')}
+              </Button>
+            </div>
+          </Can>
+        )}
+      />
+    </div>
+  )
+
+  const readerNode = detail ? (
+    <ReaderView
+      // key = 邮件 id：换邮件时整块重建一次，淡入动效只播一次（同一封刷新不重播）
+      key={detail.id}
+      email={detail}
+      accountId={accountId}
+      mailboxes={mailboxes.map((mb) => ({ id: mb.id, name: roleKeyOfMailbox(mb) ? t(roleKeyOfMailbox(mb)!) : mb.name }))}
+      trashMailboxId={trashMailbox?.id ?? null}
+      collapsed={collapsedForReader}
+      collapsedCount={openRow?.collapsedCount ?? 0}
+      onExpand={() => void expandThread()}
+      onSelectCollapsed={(id) => {
+        setOpenEmailId(id)
+        void expandThread()
+      }}
+      onBack={() => setOpenEmailId(null)}
+      onReply={(e, all) => reply(e, all)}
+      onForward={forward}
+      onToggleSeen={(e, seen) => void patchKeywords([e.id], seenPatch(seen))}
+      onToggleFlag={(e, flagged) => void patchKeywords([e.id], flaggedPatch(flagged))}
+      onMove={(e, target) => void moveTo([e.id], target)}
+      busy={false}
+    />
+  ) : (
+    <EmptyState className="h-full" icon={<Inbox className="h-6 w-6" aria-hidden="true" />} title={t('mail.reader.selectHint')} />
+  )
+
+  const headerActions = (
+    <div className="flex flex-wrap items-center gap-2">
+      <Can perm="mail:use">
+        <Button type="button" onClick={() => startCompose({})}>
+          <Plus className="me-1 h-4 w-4" aria-hidden="true" />
+          {t('mail.action.compose')}
+        </Button>
+      </Can>
+      <Button type="button" variant="outline" onClick={() => setOooOpen(true)}>
+        {t('mail.ooo.title')}
+      </Button>
+      {selected.length > 0 ? (
+        <Button type="button" variant="ghost" onClick={() => setSelected([])}>
+          <X className="me-1 h-4 w-4" aria-hidden="true" />
+          {t('mail.action.clearSelection')}
+        </Button>
+      ) : null}
+    </div>
+  )
+
+  if (isMobile) {
+    // 手机：卡片列表 + 全屏阅读
+    if (openEmailId) {
+      return (
+        <div className="fixed inset-0 z-40 flex flex-col bg-background animate-in fade-in slide-in-from-bottom-4 duration-200 motion-reduce:animate-none">
+          {readerNode}
+        </div>
+      )
+    }
+    return (
+      <PageContainer>
+        <PageHeader title={t('mail.menu')} description={accounts.data?.[0]?.email ?? ''} actions={headerActions} />
+        <details className="card-edge overflow-hidden rounded-xl border border-border bg-card" open={false}>
+          <summary className="flex min-h-11 cursor-pointer items-center gap-2 px-3 text-sm text-foreground transition-colors motion-reduce:transition-none hover:bg-muted">
+            <Inbox className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+            {mailboxId ? (byId.get(mailboxId) ? (roleKeyOfMailbox(byId.get(mailboxId)!) ? t(roleKeyOfMailbox(byId.get(mailboxId)!)!) : byId.get(mailboxId)!.name) : '') : t('mail.nav.mailboxes')}
+          </summary>
+          <MailboxRail mailboxes={mailboxes} activeId={mailboxId} loading={mailboxesQ.isLoading} onSelect={(id) => { setMailboxId(id); setPage(1); setSelected([]) }} />
+        </details>
+        {listNode}
+        <Composer
+          open={composerOpen}
+          onOpenChange={setComposerOpen}
+          accountId={accountId}
+          identityId={identityId}
+          draftsMailboxId={draftsMailbox?.id ?? null}
+          sentMailboxId={sentMailbox?.id ?? null}
+          fromAddress={{ email: accounts.data?.[0]?.email ?? session.data?.username ?? '' }}
+          seed={composerSeed}
+          onSettled={() => void refresh()}
+        />
+        <ResponsiveOoo open={oooOpen} onOpenChange={setOooOpen} accountId={accountId} />
+      </PageContainer>
+    )
+  }
+
+  return (
+    <PageContainer className="max-w-none">
+      <PageHeader title={t('mail.menu')} description={accounts.data?.[0]?.email ?? ''} actions={headerActions} />
+      <div className="grid min-h-0 grid-cols-1 gap-3 md:grid-cols-[184px_minmax(0,340px)_minmax(0,1fr)] lg:grid-cols-[208px_minmax(0,400px)_minmax(0,1fr)]">
+        <aside className="glass tech-grid hidden max-h-[calc(100dvh-160px)] overflow-y-auto rounded-xl md:block">
+          <MailboxRail
+            mailboxes={mailboxes}
+            activeId={mailboxId}
+            loading={mailboxesQ.isLoading}
+            onSelect={(id) => {
+              setMailboxId(id)
+              setPage(1)
+              setSelected([])
+              setOpenEmailId(null)
+            }}
+          />
+        </aside>
+        {/* 列表：玻璃面板包住 DataTable 自身的不透明卡片，形成前后两层 */}
+        <section className="glass max-h-[calc(100dvh-160px)] min-h-0 overflow-y-auto rounded-xl p-2">
+          {listNode}
+        </section>
+        <section className="glass max-h-[calc(100dvh-160px)] min-h-0 overflow-hidden rounded-xl">
+          {readerNode}
+        </section>
+      </div>
+      <Composer
+        open={composerOpen}
+        onOpenChange={setComposerOpen}
+        accountId={accountId}
+        identityId={identityId}
+        draftsMailboxId={draftsMailbox?.id ?? null}
+        sentMailboxId={sentMailbox?.id ?? null}
+        fromAddress={{ email: accounts.data?.[0]?.email ?? session.data?.username ?? '' }}
+        seed={composerSeed}
+        onSettled={() => void refresh()}
+      />
+      <ResponsiveOoo open={oooOpen} onOpenChange={setOooOpen} accountId={accountId} />
+    </PageContainer>
+  )
+}
+
+/** OOO 用抽屉/弹窗承载，避免额外路由 */
+function ResponsiveOoo({ open, onOpenChange, accountId }: { open: boolean; onOpenChange: (v: boolean) => void; accountId: Id | null }) {
+  const { t } = useTranslation()
+  return (
+    <ResponsiveDialog open={open} onOpenChange={onOpenChange} title={t('mail.ooo.title')} size="lg">
+      <OooCard accountId={accountId} />
+    </ResponsiveDialog>
+  )
+}

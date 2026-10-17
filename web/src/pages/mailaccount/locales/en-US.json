@@ -1,0 +1,105 @@
+{
+  "mailaccount": {
+    "menu": "Mail accounts",
+    "description": "Maintain corporate mailboxes, provision them on the mail service, and issue or revoke client passwords",
+    "searchPlaceholder": "Search mailbox / display name",
+    "empty": "No mail accounts yet",
+    "action": {
+      "add": "Add mail account",
+      "edit": "Edit mail account",
+      "provision": "Provision",
+      "passwords": "Passwords",
+      "aliases": "Aliases"
+    },
+    "field": {
+      "email": "Email",
+      "userId": "User",
+      "displayName": "Display name",
+      "quotaMb": "Quota (MB)",
+      "status": "Status",
+      "lastSyncAt": "Last sync",
+      "provisioned": "Provisioning"
+    },
+    "provisioned": {
+      "yes": "Provisioned",
+      "no": "Not provisioned"
+    },
+    "provisionConfirm": "Provision {{email}} on the mail service? The domain and account will be created and a first client password is generated automatically. Its plaintext is never returned; to hand the password to the user, issue a new one under \"Passwords\".",
+    "provisionSuccess": "Provisioned",
+    "provisionFailed": "Provisioning failed",
+    "validation": {
+      "emailRequired": "Email is required"
+    },
+    "password": {
+      "title": "Client passwords",
+      "listTitle": "Password ledger",
+      "empty": "No passwords yet",
+      "emptyHint": "Issue one for the mail client; the plaintext is shown only once.",
+      "loadFailed": "Failed to load the password ledger",
+      "unavailableTitle": "Mail service unavailable",
+      "retry": "Retry",
+      "notProvisioned": "This mailbox is not provisioned on the mail service yet. Provision it before issuing a password.",
+      "field": {
+        "label": "Name / purpose",
+        "expireDays": "Validity (days)",
+        "password": "Password"
+      },
+      "labelPlaceholder": "e.g. Office Outlook",
+      "expireDaysPlaceholder": "Empty means it never expires",
+      "expireDaysHint": "Empty or 0 means no expiry; up to 3650 days.",
+      "expireDaysRange": "Validity must be a whole number between 0 and 3650",
+      "labelRequired": "Please enter a password name",
+      "action": {
+        "issue": "New password",
+        "copy": "Copy",
+        "revoke": "Revoke"
+      },
+      "issuing": "Issuing…",
+      "issueFailed": "Failed to issue the password",
+      "once": {
+        "title": "This password is shown only once",
+        "warning": "Copy or download it now. Once this window is closed it can never be shown again; if it leaks or is lost, revoke it and issue a new one."
+      },
+      "copied": "Copied",
+      "copyFailed": "The browser blocked auto-copy. Please select the text and copy it manually.",
+      "closeAck": "Saved it, close",
+      "revokeConfirm": "Revoke the password \"{{label}}\"? Clients using it will stop sending and receiving mail immediately and must switch to a new password.",
+      "revokeSuccess": "Revoked",
+      "revokeFailed": "Failed to revoke",
+      "revoked": "Revoked",
+      "active": "Active",
+      "unnamed": "Unnamed password",
+      "createdAt": "Created",
+      "lastUsedAt": "Last used",
+      "neverUsed": "Never used",
+      "appPasswordId": "Service ID"
+    },
+    "alias": {
+      "title": "Receive aliases",
+      "listTitle": "Alias list",
+      "field": {
+        "alias": "Alias address"
+      },
+      "placeholder": "e.g. ops@mail.example.com",
+      "rules": "The mail service decides: it must be a full email address on the same domain as this mailbox ({{domain}}); it cannot be the primary address and cannot repeat. An alias is pushed to the mail service first and only recorded once the push succeeds.",
+      "required": "Please enter an alias address",
+      "badge": "Alias",
+      "adding": "Adding…",
+      "action": {
+        "add": "Add",
+        "delete": "Delete"
+      },
+      "addSuccess": "Alias added",
+      "addFailed": "Failed to add the alias",
+      "deleteConfirm": "Delete the alias \"{{alias}}\"? Mail sent to it will no longer reach this mailbox.",
+      "deleteSuccess": "Alias deleted",
+      "deleteFailed": "Failed to delete the alias",
+      "empty": "No aliases yet",
+      "emptyHint": "Add an address on the same domain; mail sent to it lands in this mailbox too.",
+      "loadFailed": "Failed to load the aliases",
+      "unavailableTitle": "Mail service unavailable",
+      "retry": "Retry",
+      "notProvisioned": "This mailbox is not provisioned on the mail service yet. Provision it before adding an alias."
+    }
+  }
+}

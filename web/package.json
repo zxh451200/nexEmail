@@ -64,6 +64,7 @@
     "dompurify": "3.4.17",
     "i18next": "24.2.3",
     "i18next-browser-languagedetector": "8.2.1",
+    "jmap-jam": "0.13.8",
     "lucide-react": "0.577.0",
     "react": "18.3.1",
     "react-day-picker": "8.10.2",

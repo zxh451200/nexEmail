@@ -1,0 +1,186 @@
+import { useState } from 'react'
+import { Pencil, Plus, ShieldCheck, Trash2 } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+import { Can } from '@/framework/auth/Can'
+import { useConfirm } from '@/framework/components/ConfirmDialog'
+import { DataTable, type Column } from '@/framework/components/DataTable'
+import { FilterBar } from '@/framework/components/FilterBar'
+import { PageContainer, PageHeader } from '@/framework/components/PageHeader'
+import { Button } from '@/framework/ui/button'
+import { Input } from '@/framework/ui/input'
+import { useDeleteMaildomains, useMaildomainList, type Maildomain, type MaildomainQuery } from './api'
+import { MaildomainCheckDialog } from './MaildomainCheckDialog'
+import { MaildomainFormDialog } from './MaildomainFormDialog'
+
+function fmt(v: string | null, lang: string, withTime: boolean) {
+  if (!v) return ''
+  const d = new Date(v.length === 10 ? v + 'T00:00:00' : v.replace(' ', 'T'))
+  if (Number.isNaN(d.getTime())) return v
+  return new Intl.DateTimeFormat(lang, withTime
+    ? { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }
+    : { year: 'numeric', month: '2-digit', day: '2-digit' }).format(d)
+}
+
+export default function MaildomainPage() {
+  const { t, i18n } = useTranslation()
+  const confirm = useConfirm()
+  const [draft, setDraft] = useState<MaildomainQuery>({})
+  const [filters, setFilters] = useState<MaildomainQuery>({})
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(10)
+  const { data, isLoading } = useMaildomainList({ ...filters, page, pageSize })
+  const remove = useDeleteMaildomains()
+  const [selected, setSelected] = useState<string[]>([])
+  const [formOpen, setFormOpen] = useState(false)
+  const [editing, setEditing] = useState<Maildomain | null>(null)
+  // 体检抽屉只记 id：后端会把 checkedAt / checkResult 写回该行，列表刷新后抽屉跟着显示新值
+  const [checkRow, setCheckRow] = useState<Maildomain | null>(null)
+  const [checkOpen, setCheckOpen] = useState(false)
+
+  const checkDomain = (data?.list ?? []).find((x) => x.id === checkRow?.id) ?? checkRow
+
+  const openForm = (row: Maildomain | null) => {
+    setEditing(row)
+    setFormOpen(true)
+  }
+
+  const onDelete = async (ids: string[]) => {
+    if (!(await confirm({ destructive: true, description: t('common.deleteConfirm') }))) return
+    try {
+      await remove.mutateAsync(ids)
+      setSelected((s) => s.filter((x) => !ids.includes(x)))
+      toast.success(t('common.operateSuccess'))
+    } catch {
+      toast.error(t('common.operateFailed'))
+    }
+  }
+
+  const columns: Column<Maildomain>[] = [
+    {
+      key: 'domain',
+      title: t('maildomain.field.domain'),
+      mobile: 'title',
+    },
+    {
+      key: 'dkimSelector',
+      title: t('maildomain.field.dkimSelector'),
+      mobile: 'sub',
+    },
+    {
+      key: 'checkedAt',
+      title: t('maildomain.field.checkedAt'),
+      render: (r) => <span className="num">{fmt(r.checkedAt, i18n.language, true)}</span>,
+    },
+    {
+      key: 'checkResult',
+      title: t('maildomain.field.checkResult'),
+      mobile: 'hidden',
+      render: (r) => <span className="line-clamp-2 max-w-sm">{r.checkResult}</span>,
+    },
+    {
+      key: 'remark',
+      title: t('maildomain.field.remark'),
+      mobile: 'hidden',
+      render: (r) => <span className="line-clamp-2 max-w-sm">{r.remark}</span>,
+    },
+  ]
+
+  return (
+    <PageContainer>
+      <PageHeader
+        title={t('maildomain.menu')}
+        description={t('maildomain.description')}
+        actions={
+          <Can perm="maildomain:edit">
+            <Button onClick={() => openForm(null)}>
+              <Plus aria-hidden="true" />
+              {t('maildomain.action.add')}
+            </Button>
+          </Can>
+        }
+      />
+
+      <FilterBar
+        onSearch={() => {
+          setFilters(draft)
+          setPage(1)
+          setSelected([])
+        }}
+        onReset={() => {
+          setDraft({})
+          setFilters({})
+          setPage(1)
+          setSelected([])
+        }}
+      >
+        <Input
+          className="md:w-56"
+          value={draft.keyword ?? ''}
+          onChange={(e) => setDraft((d) => ({ ...d, keyword: e.target.value }))}
+          placeholder={t('maildomain.searchPlaceholder')}
+          aria-label={t('common.keyword')}
+        />
+      </FilterBar>
+
+      <DataTable
+        columns={columns}
+        data={data?.list ?? []}
+        rowKey="id"
+        loading={isLoading}
+        columnSettingsKey="maildomain-list"
+        pagination={{
+          page,
+          pageSize,
+          total: data?.total ?? 0,
+          onChange: (p, s) => {
+            setPage(p)
+            setPageSize(s)
+          },
+        }}
+        selection={{ selected, onChange: setSelected }}
+        batchActions={(ids) => (
+          <Can perm="maildomain:delete">
+            <Button variant="destructive" size="sm" onClick={() => onDelete(ids)}>
+              <Trash2 aria-hidden="true" />
+              {t('common.delete')}
+            </Button>
+          </Can>
+        )}
+        emptyText={t('maildomain.empty')}
+        rowActions={(r) => (
+          <>
+            <Can perm="maildomain:edit">
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-1 min-h-11 md:min-h-0"
+                onClick={() => {
+                  setCheckRow(r)
+                  setCheckOpen(true)
+                }}
+              >
+                <ShieldCheck aria-hidden="true" />
+                {t('maildomain.action.check')}
+              </Button>
+            </Can>
+            <Can perm="maildomain:edit">
+              <Button variant="ghost" size="icon" aria-label={t('common.edit')} onClick={() => openForm(r)}>
+                <Pencil aria-hidden="true" />
+              </Button>
+            </Can>
+            <Can perm="maildomain:delete">
+              <Button variant="ghost" size="icon" className="text-destructive" aria-label={t('common.delete')} onClick={() => onDelete([r.id])}>
+                <Trash2 aria-hidden="true" />
+              </Button>
+            </Can>
+          </>
+        )}
+      />
+
+      <MaildomainFormDialog open={formOpen} onOpenChange={setFormOpen} editing={editing} />
+
+      <MaildomainCheckDialog open={checkOpen} onOpenChange={setCheckOpen} domain={checkDomain} />
+    </PageContainer>
+  )
+}
