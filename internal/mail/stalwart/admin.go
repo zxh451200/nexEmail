@@ -1,30 +1,28 @@
 package stalwart
 
-// 本文件是 Stalwart 0.16.x 私有管理 schema（x:Domain / x:Account / x:AppPassword）的字段构造与
-// 解析处。下列请求体字段名来自 JMAP 通用约定与 Stalwart 文档，**尚未在真实实例上实测**：
-// 每个方法都写成「先查再建 + 宽容解析」，字段缺失时返回明确 error 而不是 panic，schema 一旦确认
-// 只需改这里的常量与字段名。见文件末尾的 needsSpikeCheck 清单。
+// 本文件是 Stalwart 0.16.x 私有管理 schema（x:Domain / x:Account）的字段构造与解析处。
+//
+// 这里的字段名与语义**已在本地 Stalwart 0.16.26 社区版上实测**（2026-10-17，bootstrap 完成后
+// 逐条 create/get/update 回读），实测结论记在文件末尾。升级 Stalwart 版本时按同样方式重跑一遍，
+// 改动集中在这一个包，业务模块（internal/modules/*）不感知字段细节。
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
-	"time"
 
 	"go.uber.org/zap"
 )
 
 // 管理面对象名（拼成 x:<Object>/set、x:<Object>/get）。
 const (
-	objDomain      = "Domain"
-	objAccount     = "Account"
-	objAppPassword = "AppPassword"
+	objDomain  = "Domain"
+	objAccount = "Account"
 )
-
-// 创建应用专用口令时，明文可能出现在这些字段之一（schema 未实测，逐个试探）。
-var secretKeys = []string{"password", "secret", "value", "appPassword", "token", "plainText", "credential"}
 
 // set 调 x:<object>/set 并返回第一个 method response 的值。
 func (c *Client) set(ctx context.Context, object string, args map[string]any) (map[string]any, error) {
@@ -213,7 +211,7 @@ func asError(err error, target **Error) bool {
 
 // EnsureDomain 确保域名在 Stalwart 里存在，返回它的 id（幂等：已存在直接复用）。
 //
-// 等 spike 确认：x:Domain/get 的响应形状、名称字段是 name 还是 domain。
+// 实测：x:Domain/get 的条目用 `name` 表示域名，create {"name":域} 会回 created.new.id。
 func (c *Client) EnsureDomain(ctx context.Context, domain string) (string, error) {
 	domain = normalizeDomain(domain)
 	if domain == "" {
@@ -239,7 +237,7 @@ func (c *Client) EnsureDomain(ctx context.Context, domain string) (string, error
 		return id, nil
 	}
 	return "", &Error{Method: "x:" + objDomain + "/set", Title: "created id not found",
-		Detail: "域名已提交创建但响应里没有 id，无法确认 schema（等 spike 确认）"}
+		Detail: "域名已提交创建但响应里没有 id（实测 create 会回 created.new.id，走到这里说明上游版本变了）"}
 }
 
 // findDomain 在 x:Domain/get 的结果里按名称找 id。
@@ -258,115 +256,122 @@ func (c *Client) findDomain(ctx context.Context, domain string) (string, error) 
 	return "", &Error{Method: "x:" + objDomain + "/get", Title: "domain not found", Detail: domain}
 }
 
-// EnsureAccount 确保邮箱账号在指定域下存在，返回 (accountID, principalID)。
-// Stalwart 里账号本身就是 principal，所以 principalID 缺失时回退成 accountID。
+// EnsureAccount 确保邮箱账号在指定域下存在，返回账号 id；已存在时不动它的凭据。
 //
-// 等 spike 确认：@type 的取值、邮箱字段（email / addresses / username）、是否需要 roles。
-func (c *Client) EnsureAccount(ctx context.Context, domainID, email, displayName string) (accountID, principalID string, err error) {
+// 实测（本地 Stalwart 0.16.26 社区版，2026-10-17）：
+//   - 可写属性是 {"@type":"User","name":"<本地部分>","domainId":"<域 id>"}；
+//     `email` 不是属性，`emailAddress` 由服务端拼出来、客户端改不动
+//     （报 "Cannot modify server set property"），所以邮箱地址要靠 name+domainId 组出来再回读确认。
+//   - `domainId` 在 create 与 update 里都是必填，缺了报 validationFailed。
+//   - 普通账号的 id 就等于它在 JMAP 里的 accountId（实测 m1 → id "d"，session primaryAccounts 也是 "d"）。
+//   - 每个账号只允许一把 Password 凭据（"Only one password credential is allowed."），
+//     所以口令必须在创建时一起给出：明文只经过这一次参数传递，不写日志、不进错误串。
+func (c *Client) EnsureAccount(ctx context.Context, domainID, email, password string) (string, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	if email == "" || !strings.Contains(email, "@") {
-		return "", "", fmt.Errorf("stalwart: 邮箱地址不合法")
+		return "", fmt.Errorf("stalwart: 邮箱地址不合法")
 	}
 	if domainID == "" {
-		return "", "", fmt.Errorf("stalwart: domainID 为空")
+		return "", fmt.Errorf("stalwart: domainID 为空")
 	}
 	local := email[:strings.Index(email, "@")]
-	if id, pid, ferr := c.findAccount(ctx, email, local); ferr == nil && id != "" {
-		return id, pid, nil
+	if id, ferr := c.findAccount(ctx, email, local, domainID); ferr == nil && id != "" {
+		return id, nil // 幂等：已存在的邮箱不换口令
 	} else if ferr != nil && !isNotFound(ferr) {
-		return "", "", ferr
+		return "", ferr
+	}
+	if strings.TrimSpace(password) == "" {
+		return "", fmt.Errorf("stalwart: 创建邮箱必须同时给出初始口令")
 	}
 
 	obj := map[string]any{
-		"@type":    "User",
-		"domainId": domainID,
-		"email":    []string{email},
-		"name":     orName(strings.TrimSpace(displayName), local),
+		"@type":       "User",
+		"name":        local,
+		"domainId":    domainID,
+		"credentials": map[string]any{"0": map[string]any{"@type": "Password", "secret": password}},
 	}
-	value, err := c.set(ctx, objAccount, map[string]any{
-		"create": map[string]any{"new": obj},
-	})
+	value, err := c.set(ctx, objAccount, map[string]any{"create": map[string]any{"new": obj}})
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	if id := createdID(value); id != "" {
-		return id, principalOf(value, id), nil
+	id := createdID(value)
+	if id == "" {
+		found, ferr := c.findAccount(ctx, email, local, domainID)
+		if ferr != nil || found == "" {
+			return "", &Error{Method: "x:" + objAccount + "/set", Title: "created id not found",
+				Detail: "账号已提交创建但响应里没有 id"}
+		}
+		id = found
 	}
-	if id, pid, ferr := c.findAccount(ctx, email, local); ferr == nil && id != "" {
-		return id, pid, nil
-	}
-	return "", "", &Error{Method: "x:" + objAccount + "/set", Title: "created id not found",
-		Detail: "账号已提交创建但响应里没有 id（等 spike 确认）"}
+	return id, nil
 }
 
-func (c *Client) findAccount(ctx context.Context, email, local string) (accountID, principalID string, err error) {
+// SetCredential 替换账号的唯一凭据口令。credentials 是整 map 替换（实测：写入两条时第二条能落库
+// 但登不进去，且创建阶段直接拒绝两条），所以这里永远只提交一条。
+func (c *Client) SetCredential(ctx context.Context, domainID, accountID, password string) error {
+	if strings.TrimSpace(password) == "" {
+		return fmt.Errorf("stalwart: 口令为空")
+	}
+	return c.patch(ctx, domainID, accountID, map[string]any{
+		"credentials": map[string]any{"0": map[string]any{"@type": "Password", "secret": password}},
+	})
+}
+
+// DisableLogin 清空凭据：登录立刻失效，但邮箱和其中的邮件都保留。
+// 实测 credentials={} 之后 Basic 认证 401，账号对象与别名仍在——这就是「停用不删号」的落点。
+func (c *Client) DisableLogin(ctx context.Context, domainID, accountID string) error {
+	return c.patch(ctx, domainID, accountID, map[string]any{"credentials": map[string]any{}})
+}
+
+// patch 给一个账号补上必填的 domainId 后提交局部更新。
+func (c *Client) patch(ctx context.Context, domainID, accountID string, props map[string]any) error {
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return fmt.Errorf("stalwart: accountID 为空")
+	}
+	if domainID == "" {
+		return fmt.Errorf("stalwart: domainID 为空（更新账号时必填）")
+	}
+	if props == nil {
+		props = map[string]any{}
+	}
+	props["domainId"] = domainID
+	value, err := c.set(ctx, objAccount, map[string]any{"update": map[string]any{accountID: props}})
+	if err != nil {
+		return err
+	}
+	return checkUpdated(value, accountID)
+}
+
+// findAccount 在 x:Account/get 的结果里按邮箱地址找账号 id。domainID 用来钉死回退分支：
+// 一实例多域时，两个域都可能有 ops 这个本地部分，只比 name 会把 A 域的账号当成 B 域的复用掉，
+// 于是第二个邮箱永远建不出来（静默错误，比报错更糟）。
+func (c *Client) findAccount(ctx context.Context, email, local, domainID string) (string, error) {
 	value, err := c.get(ctx, objAccount, map[string]any{"ids": nil})
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	for _, e := range collect(value) {
-		if !accountMatches(e.Obj, email, local) {
+		if !accountMatches(e.Obj, email, local, domainID) {
 			continue
 		}
-		id := orName(e.ID, strOf(e.Obj, "id"))
-		if id == "" {
-			continue
+		if id := orName(e.ID, strOf(e.Obj, "id")); id != "" {
+			return id, nil
 		}
-		return id, orName(strOf(e.Obj, "principalId"), id), nil
 	}
-	return "", "", &Error{Method: "x:" + objAccount + "/get", Title: "account not found", Detail: email}
+	return "", &Error{Method: "x:" + objAccount + "/get", Title: "account not found", Detail: email}
 }
 
-func accountMatches(obj map[string]any, email, local string) bool {
-	for _, key := range []string{"email", "username", "accountName", "name"} {
-		if strings.EqualFold(strOf(obj, key), email) {
-			return true
-		}
-	}
-	// 别名/多邮箱字段可能是数组或 map。
-	for _, key := range []string{"email", "emails", "addresses", "aliases"} {
-		if v, ok := obj[key]; ok && flattenStrings(v, email) {
-			return true
-		}
-	}
-	// 部分版本用 local part + domainId 表示账号。
-	if strings.EqualFold(strOf(obj, "name"), local) || strings.EqualFold(strOf(obj, "username"), local) {
+// accountMatches 先认服务端的 emailAddress（权威），再退到 name==本地部分 且 domainId 相符。
+func accountMatches(obj map[string]any, email, local, domainID string) bool {
+	if strings.EqualFold(strOf(obj, "emailAddress"), email) {
 		return true
 	}
-	return false
-}
-
-func flattenStrings(v any, want string) bool {
-	switch t := v.(type) {
-	case string:
-		return strings.EqualFold(t, want)
-	case []any:
-		for _, i := range t {
-			if s, ok := i.(string); ok && strings.EqualFold(s, want) {
-				return true
-			}
-		}
-	case map[string]any:
-		for _, i := range t {
-			if flattenStrings(i, want) {
-				return true
-			}
-		}
+	if !strings.EqualFold(strOf(obj, "name"), local) {
+		return false
 	}
-	return false
-}
-
-func principalOf(value map[string]any, accountID string) string {
-	if created, ok := value["created"].(map[string]any); ok {
-		for _, v := range created {
-			if m, ok := v.(map[string]any); ok {
-				if p := strOf(m, "principalId"); p != "" {
-					return p
-				}
-			}
-		}
-	}
-	return accountID
+	got := strOf(obj, "domainId")
+	return got != "" && domainID != "" && got == domainID
 }
 
 // createdID 从 set 响应的 created 里取真实 id：优先对象内的 id 字段，其次非临时键名。
@@ -397,129 +402,45 @@ func createdID(value map[string]any) string {
 	return ""
 }
 
-// CreateAppPassword 给 principal 签发一个应用专用口令。
-// 明文口令**只通过返回值传出一次**：不写日志、不进错误串、不落在 mail_sync_log 的 detail 里。
-// expireDays <= 0 表示不过期。
+// ErrSingleCredential 是社区版 Stalwart 0.16.26 的硬限制：一个账号只允许一把 Password 凭据
+// （创建两条时报 "Only one password credential is allowed."），而 x:AppPassword 与 x:ApiKey 的
+// create 在实测的四种字段组合下全部返回 notFound。
+// 所以「按设备签发、可单独吊销的应用专用口令」在这版上游做不到：调用方要显式拒绝这个功能，
+// 而不是发一次注定失败的请求。
+var ErrSingleCredential = errors.New("stalwart: 社区版每个邮箱只支持一把口令，无法签发应用专用口令")
+
+// ErrNoQuotaField 同样是实测结论：x:Account 没有可写的配额属性
+// （`quota` 报 Invalid property，`quotas` 的 map 键一律 Invalid key），也没有 x:Quota 对象
+// （unknownMethod）。存储配额只能等上游开放该字段，或在 Stalwart 侧按域设置。
+var ErrNoQuotaField = errors.New("stalwart: 该版本的管理面不支持设置账号存储配额")
+
+// CreateAppPassword / SetQuota 保留签名但立刻失败：让业务层拿到明确原因，
+// 而不是等一个必然被上游拒绝的请求超时。
+func (c *Client) CreateAppPassword(context.Context, string, string, int) (string, string, error) {
+	return "", "", ErrSingleCredential
+}
+
+func (c *Client) RevokeAppPassword(context.Context, string) error { return ErrSingleCredential }
+
+func (c *Client) SetQuota(context.Context, string, int) error { return ErrNoQuotaField }
+
+// SetAliases 用本地部分的全量列表覆盖账号别名。
 //
-// 等 spike 确认：x:AppPassword/set 的 create 字段名（accountId / principalId）与明文所在字段。
-func (c *Client) CreateAppPassword(ctx context.Context, principalID, label string, expireDays int) (password, appPasswordID string, err error) {
-	principalID = strings.TrimSpace(principalID)
-	if principalID == "" {
-		return "", "", fmt.Errorf("stalwart: principalID 为空")
-	}
-	obj := map[string]any{
-		"@type":     "AppPassword",
-		"accountId": principalID,
-		"name":      orName(strings.TrimSpace(label), "app-password"),
-	}
-	if expireDays > 0 {
-		obj["expires"] = time.Now().UTC().AddDate(0, 0, expireDays).Format(time.RFC3339)
-	}
-	value, err := c.set(ctx, objAppPassword, map[string]any{"create": map[string]any{"new": obj}})
-	if err != nil {
-		return "", "", err
-	}
-	appPasswordID = createdID(value)
-	pw := findSecret(value)
-	if pw == "" || looksMasked(pw) {
-		return "", "", &Error{Method: "x:" + objAppPassword + "/set", Title: "secret not returned",
-			Detail: fmt.Sprintf("响应里没有可用的明文口令字段（appPasswordID=%q，等 spike 确认）", appPasswordID)}
-	}
-	if appPasswordID == "" {
-		return "", "", &Error{Method: "x:" + objAppPassword + "/set", Title: "app password id not returned"}
-	}
-	return pw, appPasswordID, nil
-}
-
-// findSecret 在 created 条目里试探明文字段。返回值可能被上层覆盖，这里不缓存。
-func findSecret(value map[string]any) string {
-	var scan func(map[string]any, int) string
-	scan = func(m map[string]any, depth int) string {
-		if m == nil || depth < 0 {
-			return ""
+// 实测（0.16.26）两点决定了这里的形状：
+//   - 条目是 map（键 "0","1"…），每条必须带 {"name":"<本地部分>","domainId":"<域 id>"}；
+//     只给 name 报 "Required, property domainId"，给完整邮箱地址报 "Invalid email local part"。
+//   - 整表替换：先推 [A,B] 再推 [C]，回读只剩 C。所以调用方必须传期望的完整列表，
+//     传部分等于删掉其余别名（业务层的加锁与补偿就是为这条语义准备的）。
+func (c *Client) SetAliases(ctx context.Context, domainID, accountID string, locals []string) error {
+	entries := map[string]any{}
+	for _, l := range locals {
+		l = strings.ToLower(strings.TrimSpace(l))
+		if l == "" {
+			continue
 		}
-		for _, k := range secretKeys {
-			if s := strOf(m, k); s != "" {
-				return s
-			}
-		}
-		for _, v := range m {
-			switch t := v.(type) {
-			case map[string]any:
-				if s := scan(t, depth-1); s != "" {
-					return s
-				}
-			case []any:
-				for _, i := range t {
-					if mm, ok := i.(map[string]any); ok {
-						if s := scan(mm, depth-1); s != "" {
-							return s
-						}
-					}
-				}
-			}
-		}
-		return ""
+		entries[strconv.Itoa(len(entries))] = map[string]any{"name": l, "domainId": domainID}
 	}
-	return scan(value, 3)
-}
-
-func looksMasked(s string) bool {
-	return strings.Contains(s, "*") || strings.Contains(strings.ToLower(s), "redacted")
-}
-
-// RevokeAppPassword 销毁一个应用专用口令。
-//
-// 等 spike 确认：destroy 是数组还是 map；notDestroyed 的字段形状。
-func (c *Client) RevokeAppPassword(ctx context.Context, appPasswordID string) error {
-	id := strings.TrimSpace(appPasswordID)
-	if id == "" {
-		return fmt.Errorf("stalwart: appPasswordID 为空")
-	}
-	value, err := c.set(ctx, objAppPassword, map[string]any{"destroy": []string{id}})
-	if err != nil {
-		return err
-	}
-	return checkUpdated(value, id)
-}
-
-// SetQuota 设置 principal 的存储配额（MB）。quotaMB<=0 视为不限制（下发 0）。
-//
-// 等 spike 确认：字段名是 quota 还是 usedQuota，单位是字节还是 MB。
-func (c *Client) SetQuota(ctx context.Context, principalID string, quotaMB int) error {
-	id := strings.TrimSpace(principalID)
-	if id == "" {
-		return fmt.Errorf("stalwart: principalID 为空")
-	}
-	if quotaMB < 0 {
-		quotaMB = 0
-	}
-	value, err := c.set(ctx, objAccount, map[string]any{
-		"update": map[string]any{id: map[string]any{"quota": int64(quotaMB) << 20}},
-	})
-	if err != nil {
-		return err
-	}
-	return checkUpdated(value, id)
-}
-
-// SetAliases 用全量列表覆盖账号别名。上游是整数组替换语义，不是增删，
-// 所以调用方必须传「期望的完整列表」，传部分等于删掉其余别名。
-func (c *Client) SetAliases(ctx context.Context, principalID string, aliases []string) error {
-	id := strings.TrimSpace(principalID)
-	if id == "" {
-		return fmt.Errorf("stalwart: principalID 为空")
-	}
-	if aliases == nil {
-		aliases = []string{}
-	}
-	value, err := c.set(ctx, objAccount, map[string]any{
-		"update": map[string]any{id: map[string]any{"aliases": aliases}},
-	})
-	if err != nil {
-		return err
-	}
-	return checkUpdated(value, id)
+	return c.patch(ctx, domainID, accountID, map[string]any{"aliases": entries})
 }
 
 // checkUpdated 宽容检查 set 响应里的 notUpdated / notDestroyed / notCreated：
@@ -584,14 +505,23 @@ func normalizeDomain(s string) string {
 	return strings.TrimRight(s, ".")
 }
 
-// needsSpikeCheck（真实实例上要逐条确认，本包已按「先查再建 + 多字段试探」写，改动集中在这里）：
-//  1. x:Domain 的名称字段（name / domain）与 create 后是否返回 id。
-//  2. x:Account 的 @type 取值、邮箱字段（email / addresses / username）、是否必须带 roles。
-//  3. principalId 是否等于 accountId（当前假设相等时回退）。
-//  4. x:AppPassword 的 create 字段名与明文口令所在字段（secretKeys 列表）。
-//  5. destroy 的参数形状（当前用数组）、notUpdated/notDestroyed 的形状。
-//  6. quota 的字段名与单位（当前按字节下发）。
-//  7. urn 列表是否需要额外的 urn:ietf:params:jmap:principal 之类。
-//  8. SCIM（internal/mail/scim）：/scim/v2/Users 是否默认开启、filter 语法是否支持
-//     `userName eq "x"`、PATCH [{"op":"replace","path":"active"}] 是否被接受。
-//  9. SCIM 的 userName 大小写语义（我们按小写邮箱写入并以此回查）。
+// 实测记录（本地 Stalwart 0.16.26 社区版，2026-10-17，Windows 单机 + RocksDB，bootstrap 完成后逐条验证）：
+//
+//	管理面入口   POST {base}/jmap/；{base}/api 一律 404。
+//	管理面鉴权   Basic（管理员邮箱+口令）实测可用；API key 无法自助创建（x:ApiKey 对象存在但
+//	            create 返回 notFound），所以 Bearer 这条路留作可选、不作为默认。
+//	Domain      create {"name":域} → created.new.id；get 的条目用 name 匹配。
+//	Account     create {"@type":"User","name":本地部分,"domainId":域 id,
+//	            "credentials":{"0":{"@type":"Password","secret":口令}}}；
+//	            email 不是属性，emailAddress 服务端派生且不可写；domainId 在 create/update 都必填。
+//	账号 id       普通账号的 id == 它的 JMAP accountId（实测 m1 → "d"，session primaryAccounts 也是 "d"）。
+//	凭据          每账号只允许一把 Password；credentials 整 map 替换；置空后 Basic 立刻 401（邮箱保留）。
+//	别名          条目 {"0":{"name":本地部分,"domainId":域 id}}；整表替换（推 [A,B] 再推 [C] 只剩 C）；
+//	            上游会把 name 规范化成小写并补 enabled:true。
+//	配额          无解：quota 报 Invalid property，quotas 的 map 键一律 Invalid key，x:Quota unknownMethod。
+//	应用专用口令   做不到：x:AppPassword create 四种字段组合全部 notFound。
+//	SCIM         企业版专属：/scim/v2/Users 返回 403 "only available in the Enterprise edition"，
+//	            域对象上也有 allowScimProvisioning:false。目录同步因此走本包的管理面对象。
+//	数据面鉴权     Bearer <邮箱口令> 返回 401，只有 Basic 可用 —— webmail 代理必须用 Basic（见 internal/mail/jmap）。
+//	session 模板  apiUrl /jmap/，uploadUrl /jmap/upload/{accountId}/，
+//	            downloadUrl /jmap/download/{accountId}/{blobId}/{name}?accept={type}。

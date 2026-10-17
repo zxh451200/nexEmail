@@ -169,8 +169,9 @@ func TestLiveConcurrentAddAliasKeepsBoth(t *testing.T) {
 	s.cfg = readyConfig()
 	s.gw = gw
 
+	// 实测：别名推送与账号更新都必须带 domainId，所以这行台账得是「已开通」的形状。
 	acct := &Mailaccount{Email: "zhang@corp.example", UserID: idgen.ID(9001),
-		Status: StatusEnabled, StalwartPrincipalID: "prin-live", StalwartAccountID: "acct-live"}
+		Status: StatusEnabled, StalwartDomainID: "dom-live", StalwartAccountID: "acct-live"}
 	if err := db.WithContext(ctx).Create(acct).Error; err != nil {
 		t.Fatalf("插入测试账号失败: %v", err)
 	}
@@ -199,10 +200,14 @@ func TestLiveConcurrentAddAliasKeepsBoth(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("台账里应有 2 行，实际 %d 行", len(rows))
 	}
-	// 最后一次推送必须是全量两条：整数组替换语义下，这决定上游最终状态。
+	// 最后一次推送必须是全量两条**本地部分**：整表替换语义下，这决定上游最终状态。
 	last := gw.last()
-	if strings.Join(last, ",") != "legal@corp.example,ops@corp.example" {
-		t.Fatalf("最后一次推送 = %v，期望两条都在（说明读-改-写被串行化了）", last)
+	if strings.Join(last, ",") != "legal,ops" {
+		t.Fatalf("最后一次推送 = %v，期望两条本地部分都在（说明读-改-写被串行化了）", last)
+	}
+	// 别名路径绝不碰凭据：一次 SetCredential 就是把用户的邮箱口令换掉。
+	if gw.credOps != 0 || gw.disables != 0 {
+		t.Fatalf("别名变更不该动凭据: set=%d disable=%d", gw.credOps, gw.disables)
 	}
 }
 
@@ -216,8 +221,10 @@ func TestLiveDuplicateAliasIsConflictNotInternal(t *testing.T) {
 	s.cfg = readyConfig()
 	s.gw = gw
 
-	a := &Mailaccount{Email: "a@corp.example", UserID: idgen.ID(9002), Status: StatusEnabled, StalwartPrincipalID: "prin-a"}
-	b := &Mailaccount{Email: "b@corp.example", UserID: idgen.ID(9003), Status: StatusEnabled, StalwartPrincipalID: "prin-b"}
+	a := &Mailaccount{Email: "a@corp.example", UserID: idgen.ID(9002), Status: StatusEnabled,
+		StalwartDomainID: "dom-a", StalwartAccountID: "acct-a"}
+	b := &Mailaccount{Email: "b@corp.example", UserID: idgen.ID(9003), Status: StatusEnabled,
+		StalwartDomainID: "dom-b", StalwartAccountID: "acct-b"}
 	for _, m := range []*Mailaccount{a, b} {
 		if err := db.WithContext(ctx).Create(m).Error; err != nil {
 			t.Fatalf("插入测试账号失败: %v", err)
@@ -245,10 +252,15 @@ func TestLiveDuplicateAliasIsConflictNotInternal(t *testing.T) {
 	}
 }
 
-// recordingGW 记录每次推送的全量列表（上游是整数组替换，最终态就是最后一次）。
+// recordingGW 记录每次推送的全量列表（上游是整表替换，最终态就是最后一次）。
+// 它必须实现真正的 Gateway 形状，否则这条真库闸测的就不是生产代码走的那条路。
+var _ Gateway = (*recordingGW)(nil)
+
 type recordingGW struct {
-	mu    sync.Mutex
-	calls [][]string
+	mu       sync.Mutex
+	calls    [][]string
+	credOps  int // SetCredential 次数：别名路径一次都不该碰凭据
+	disables int // DisableLogin 次数：同上
 }
 
 func (g *recordingGW) push(list []string) {
@@ -266,20 +278,39 @@ func (g *recordingGW) last() []string {
 	return g.calls[len(g.calls)-1]
 }
 
-func (g *recordingGW) SetAliases(_ context.Context, _ string, list []string) error {
+func (g *recordingGW) SetAliases(_ context.Context, domainID, accountID string, locals []string) error {
+	// 实测每条别名都要带 domainId，且必须指明账号；缺一个上游就拒绝整次更新。
+	if domainID == "" || accountID == "" {
+		return errors.New("SetAliases 缺少 domainId/accountId")
+	}
+	for _, l := range locals {
+		if strings.Contains(l, "@") {
+			return errors.New("别名必须是本地部分: " + l)
+		}
+	}
 	// 把上游调用拖慢一点：没有行锁时，两个事务必须在同一个窗口里各读一次台账才会互相覆盖。
 	// 真上游（HTTP）本来就是几十毫秒，这不是人为加戏。
 	time.Sleep(40 * time.Millisecond)
-	g.push(list)
+	g.push(locals)
 	return nil
 }
 
 func (g *recordingGW) EnsureDomain(context.Context, string) (string, error) { return "dom", nil }
-func (g *recordingGW) EnsureAccount(context.Context, string, string, string) (string, string, error) {
-	return "acct", "prin", nil
+
+func (g *recordingGW) EnsureAccount(context.Context, string, string, string) (string, error) {
+	return "acct", nil
 }
-func (g *recordingGW) CreateAppPassword(context.Context, string, string, int) (string, string, error) {
-	return "plain", "pwid", nil
+
+func (g *recordingGW) SetCredential(_ context.Context, _, _, _ string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.credOps++
+	return nil
 }
-func (g *recordingGW) RevokeAppPassword(context.Context, string) error { return nil }
-func (g *recordingGW) SetQuota(context.Context, string, int) error     { return nil }
+
+func (g *recordingGW) DisableLogin(_ context.Context, _, _ string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.disables++
+	return nil
+}

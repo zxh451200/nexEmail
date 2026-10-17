@@ -129,7 +129,7 @@ func audit(typ string) gin.HandlerFunc {
 }
 
 // Provision POST /mailaccounts/:id/provision —— 在 Stalwart 侧开通过这个邮箱。
-// 响应里只有账号 id：新签发的明文口令直接加密落库，绝不从这条接口回传。
+// 响应里只有账号 id：开通时生成的口令直接加密落库，绝不从这条接口回传。
 func (h *Handler) Provision(c *gin.Context) {
 	id, ok := paramID(c)
 	if !ok {
@@ -153,7 +153,8 @@ func (h *Handler) ListPasswords(c *gin.Context) {
 	respond(c, list, err)
 }
 
-// IssuePassword POST /mailaccounts/:id/passwords —— 再签发一把口令。
+// IssuePassword POST /mailaccounts/:id/passwords —— 重置邮箱口令。
+// 实测：社区版每个邮箱只有一把凭据，所以这一步是**换掉**而不是**再加一把**。
 // 明文只出现在这一次响应里，前端提示用户抄走后不再可见。
 func (h *Handler) IssuePassword(c *gin.Context) {
 	id, ok := paramID(c)
@@ -168,7 +169,8 @@ func (h *Handler) IssuePassword(c *gin.Context) {
 	respond(c, issued, err)
 }
 
-// RevokePassword DELETE /mailaccounts/:id/passwords/:pid —— 吊销（上游删除 + 台账置位）。
+// RevokePassword DELETE /mailaccounts/:id/passwords/:pid —— 恒 409：
+// 社区版没有第二把可单独吊销的凭据，要停止访问走「重置口令」或「停用邮箱」。
 func (h *Handler) RevokePassword(c *gin.Context) {
 	id, ok := paramID(c)
 	if !ok {

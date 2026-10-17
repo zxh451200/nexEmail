@@ -24,8 +24,12 @@ import (
 
 // 环境变量名（部署级）。
 const (
-	EnvURL               = "NEXADMIN_MAIL_URL"       // Stalwart base URL，如 https://mail.corp.example
-	EnvAdminKey          = "NEXADMIN_MAIL_ADMIN_KEY" // Stalwart 管理用 API key（仅开通流程使用）
+	EnvURL      = "NEXADMIN_MAIL_URL"       // Stalwart base URL，如 https://mail.corp.example
+	EnvAdminKey = "NEXADMIN_MAIL_ADMIN_KEY" // 管理面 Bearer token（API key）
+	// 社区版 Stalwart 0.16.26 实测：x:ApiKey / x:AppPassword 的 create 一律 notFound，
+	// 拿不到 API key 时可以用「管理员账号 + 口令」走 Basic（下面两项），实测管理面接受它。
+	EnvAdminUser         = "NEXADMIN_MAIL_ADMIN_USER"     // 管理面 Basic 用户名（如 admin@corp.example）
+	EnvAdminPassword     = "NEXADMIN_MAIL_ADMIN_PASSWORD" // 管理面 Basic 口令
 	KeyMaxAttachmentMB   = "mail.max_attachment_mb"
 	KeyBlockedExtensions = "mail.blocked_extensions"
 	KeyRequestTimeoutSec = "mail.request_timeout_sec"
@@ -38,17 +42,21 @@ const (
 	DefaultRequestTimeoutSec = 30
 )
 
-// ErrNotConfigured 表示部署级配置缺失（没配 URL 或 admin key），邮箱能力不可用。
-var ErrNotConfigured = errors.New("mail: 未配置 Stalwart 服务地址或管理密钥（" + EnvURL + " / " + EnvAdminKey + "）")
+// ErrNotConfigured 表示部署级配置缺失（没配 URL，或两种管理面凭据都没配），邮箱能力不可用。
+var ErrNotConfigured = errors.New("mail: 未配置 Stalwart 服务地址与管理凭据（" + EnvURL + " + " +
+	EnvAdminKey + " 或 " + EnvAdminUser + "/" + EnvAdminPassword + "）")
 
 // Config 是邮箱能力的运行期配置。
 // adminKey 是未导出字段：不会被 encoding/json 序列化、不会被 fmt 的 %v 展开（见 String/GoString），
 // 只能通过 AdminKey() 显式取用。
 type Config struct {
-	// URL 是 Stalwart 的 base URL（不含 /api 后缀）。
+	// URL 是 Stalwart 的 base URL（不含 /jmap 后缀）。
 	URL string `json:"url"`
-	// adminKey 是管理面 API key。绝不放进任何响应体、日志或 %v 输出。
+	// adminKey 是管理面 Bearer token。绝不放进任何响应体、日志或 %v 输出。
 	adminKey string
+	// adminUser / adminPass 是管理面 Basic 凭据（社区版拿不到 API key 时的替代）。同样只出现在请求头。
+	adminUser string
+	adminPass string
 	// MaxAttachmentMB 是单封邮件附件上限（webmail 与代理层用）。
 	MaxAttachmentMB int `json:"maxAttachmentMb"`
 	// BlockedExtensions 是附件黑名单（小写、不含点）。
@@ -69,6 +77,27 @@ func (c *Config) AdminKey() string {
 // SetAdminKey 注入管理 key（测试或特殊装配用；正常路径由 Load 从环境变量读）。
 func (c *Config) SetAdminKey(k string) { c.adminKey = strings.TrimSpace(k) }
 
+// AdminUser / AdminPassword 取管理面 Basic 凭据。与 AdminKey 一样，只允许开通流程使用。
+func (c *Config) AdminUser() string {
+	if c == nil {
+		return ""
+	}
+	return c.adminUser
+}
+
+func (c *Config) AdminPassword() string {
+	if c == nil {
+		return ""
+	}
+	return c.adminPass
+}
+
+// SetAdminBasic 注入 Basic 凭据（测试或特殊装配用）。
+func (c *Config) SetAdminBasic(user, pass string) {
+	c.adminUser = strings.TrimSpace(user)
+	c.adminPass = strings.TrimSpace(pass)
+}
+
 // String / GoString 打码 admin key，避免 %v / %+v 把密钥带进日志。
 func (c *Config) String() string {
 	if c == nil {
@@ -84,13 +113,16 @@ func (c *Config) String() string {
 func (c *Config) GoString() string { return c.String() }
 
 func (c *Config) masked() string {
-	if c.adminKey == "" {
-		return "(unset)"
+	if c.adminKey != "" {
+		return "(bearer redacted)"
 	}
-	return "(redacted)"
+	if c.adminPass != "" {
+		return "(basic redacted)"
+	}
+	return "(unset)"
 }
 
-// StalwartURL 返回 Stalwart 的 base URL（不含 /api 后缀，不含任何凭据）。
+// StalwartURL 返回 Stalwart 的 base URL（不含 /jmap 后缀，不含任何凭据）。
 // webmail 代理与开通流程都用它，方便把配置形状收成一个接口。
 func (c *Config) StalwartURL() string {
 	if c == nil {
@@ -99,9 +131,12 @@ func (c *Config) StalwartURL() string {
 	return c.URL
 }
 
-// Ready 报告部署级配置是否齐备（URL + admin key）。
+// Ready 报告部署级配置是否齐备：URL + 至少一种管理面凭据（Bearer key 或 Basic 用户口令）。
 func (c *Config) Ready() bool {
-	return c != nil && strings.TrimSpace(c.URL) != "" && c.adminKey != ""
+	if c == nil || strings.TrimSpace(c.URL) == "" {
+		return false
+	}
+	return c.adminKey != "" || (c.adminUser != "" && c.adminPass != "")
 }
 
 // Err 是 Ready 的错误形式，便于调用方直接返回。
@@ -190,6 +225,8 @@ func splitExts(s string) []string {
 func Load(db *gorm.DB) (*Config, error) {
 	cfg := Defaults()
 	cfg.adminKey = strings.TrimSpace(os.Getenv(EnvAdminKey))
+	cfg.adminUser = strings.TrimSpace(os.Getenv(EnvAdminUser))
+	cfg.adminPass = strings.TrimSpace(os.Getenv(EnvAdminPassword))
 	cfg.URL = strings.TrimRight(strings.TrimSpace(os.Getenv(EnvURL)), "/")
 	if db == nil {
 		return cfg, nil

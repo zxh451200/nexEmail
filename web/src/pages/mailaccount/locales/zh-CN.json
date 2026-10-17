@@ -1,7 +1,7 @@
 {
   "mailaccount": {
     "menu": "邮箱账号",
-    "description": "维护企业邮箱账号，并在邮件服务上开通、签发与吊销客户端专用口令",
+    "description": "维护企业邮箱账号，并在邮件服务上开通、轮换与停用邮箱口令",
     "searchPlaceholder": "搜索邮箱 / 显示名",
     "empty": "暂无邮箱账号",
     "action": {
@@ -15,7 +15,7 @@
       "email": "邮箱地址",
       "userId": "关联用户",
       "displayName": "显示名",
-      "quotaMb": "配额 (MB)",
+      "quotaMb": "配额 (MB，仅本地台账)",
       "status": "状态",
       "lastSyncAt": "最近同步",
       "provisioned": "开通状态"
@@ -24,55 +24,56 @@
       "yes": "已开通",
       "no": "未开通"
     },
-    "provisionConfirm": "确认在邮件服务上开通 {{email}}？系统会创建域名与账号，并自动生成一把客户端专用口令。该口令的明文不会回显，需要交给本人时请在「口令」里新建一把。",
+    "provisionConfirm": "确认在邮件服务上开通 {{email}}？系统会创建域名与账号，并生成这个邮箱唯一的一把口令（网页端与第三方客户端共用同一把）。明文不会回显，需要交给本人时请在「口令」里轮换一次，届时只显示一次新口令。",
     "provisionSuccess": "开通完成",
     "provisionFailed": "开通失败",
     "validation": {
       "emailRequired": "邮箱地址不能为空"
     },
     "password": {
-      "title": "客户端专用口令",
-      "listTitle": "口令台账",
-      "empty": "暂无口令",
-      "emptyHint": "新建一把口令交给邮件客户端使用；明文只显示一次。",
-      "loadFailed": "口令台账读取失败",
+      "title": "邮箱口令",
+      "listTitle": "口令变更记录",
+      "singleHint": "邮件服务的实测限制：每个邮箱只允许一把口令，也做不到按设备单独签发或逐条吊销。下面每一行只是一次变更记录，真正生效的始终只有最新的那条。",
+      "empty": "暂无口令记录",
+      "emptyHint": "轮换会写入一把新的邮箱口令，明文只显示一次；网页端与第三方客户端共用它。",
+      "loadFailed": "口令记录读取失败",
       "unavailableTitle": "邮件服务不可用",
       "retry": "重试",
-      "notProvisioned": "该邮箱还没在邮件服务上开通，先开通才能签发口令。",
+      "notProvisioned": "该邮箱还没在邮件服务上开通，先开通才能设置口令。",
       "field": {
-        "label": "名称 / 用途",
+        "label": "变更备注",
         "expireDays": "有效期（天）",
         "password": "口令"
       },
-      "labelPlaceholder": "例如：办公室 Outlook",
+      "labelPlaceholder": "例如：2026-10 轮换，交给本人",
       "expireDaysPlaceholder": "留空表示长期有效",
       "expireDaysHint": "留空或 0 表示不过期，最长 3650 天。",
       "expireDaysRange": "有效期需为 0 到 3650 之间的整数",
-      "labelRequired": "请填写口令名称",
+      "labelRequired": "请填写变更备注",
       "action": {
-        "issue": "新建口令",
+        "issue": "轮换口令",
         "copy": "复制",
-        "revoke": "吊销"
+        "revoke": "吊销当前口令"
       },
-      "issuing": "签发中…",
-      "issueFailed": "签发失败",
+      "issuing": "轮换中…",
+      "issueFailed": "轮换失败",
       "once": {
         "title": "口令只显示这一次",
-        "warning": "请立即复制或下载保存。关闭本窗口后无法再查看，泄露或遗忘只能吊销后重新签发。"
+        "warning": "这是这个邮箱唯一的一把口令，网页端与所有第三方客户端共用它。请立即复制或下载保存；关闭本窗口后无法再查看，泄露或遗忘只能吊销后重新轮换。"
       },
       "copied": "已复制",
       "copyFailed": "浏览器不允许自动复制，请手动选中后复制。",
       "closeAck": "我已保存，关闭",
-      "revokeConfirm": "确认吊销口令「{{label}}」？正在用它登录的客户端会立刻无法收发信，需要换成新口令。",
+      "revokeConfirm": "确认吊销「{{label}}」对应的口令？吊销就是把邮件服务上那唯一一把凭据清空：网页端与所有邮件客户端会立刻无法登录，邮箱和已收到的邮件保留，要重新轮换口令才能恢复。",
       "revokeSuccess": "已吊销",
       "revokeFailed": "吊销失败",
-      "revoked": "已吊销",
-      "active": "有效",
-      "unnamed": "未命名口令",
+      "revoked": "已失效",
+      "active": "生效中",
+      "unnamed": "未命名的变更记录",
       "createdAt": "创建时间",
       "lastUsedAt": "最近使用",
       "neverUsed": "从未使用",
-      "appPasswordId": "服务端编号"
+      "appPasswordId": "上游凭据编号"
     },
     "alias": {
       "title": "收信别名",

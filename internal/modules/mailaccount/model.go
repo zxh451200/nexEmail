@@ -11,8 +11,9 @@ import (
 )
 
 // Mailaccount 对应表 mailaccount。
-// CredCipher 是 Stalwart 应用专用口令的密文（enc:v1:…）：json:"-" 保证它不可能出现在任何
-// 序列化输出里，接口返回一律走 View/Form 白名单（两者都没有这个字段）。
+// CredCipher 是**邮箱口令**的密文（enc:v1:…）：社区版邮件服务每个邮箱只有一把凭据，
+// webmail 与第三方客户端共用它。json:"-" 保证它不可能出现在任何序列化输出里，
+// 接口返回一律走 View/Form 白名单（两者都没有这个字段）。
 type Mailaccount struct {
 	database.TenantModel
 	Email               string     `gorm:"column:email"`
@@ -64,8 +65,10 @@ func domainOf(email string) string {
 	return e[i+1:]
 }
 
-// MailAppPassword 对应表 mail_app_password：一个邮箱可有多把应用专用口令。
-// 明文只在建出那一刻返回一次，库里只留 CredCipher。
+// MailAppPassword 对应表 mail_app_password：口令**轮换历史**台账。
+// 上游一个账号只有一把凭据，所以未失效的行同一账号最多一条，其余都是 revoked=true 的历史记录；
+// 当前生效的凭据永远以 mailaccount.cred_cipher 为准。明文只在建出那一刻返回一次，库里只留 CredCipher。
+// AppPasswordID 实测拿不到（更新凭据的响应不回填 credentialId），所以现在恒为空。
 type MailAppPassword struct {
 	database.TenantModel
 	AccountID     idgen.ID   `gorm:"column:account_id"`
@@ -104,7 +107,7 @@ func (MailSyncLog) TableName() string { return "mail_sync_log" }
 const (
 	SyncKindProvision = "provision"
 	SyncKindPassword  = "app_password"
-	SyncKindScim      = "scim"
+	SyncKindPrincipal = "principal"
 
 	SyncStatusSuccess = "success"
 	SyncStatusFailed  = "failed"

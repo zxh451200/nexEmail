@@ -140,7 +140,7 @@ export default function MailPage() {
   const accounts = useMailAccounts()
   const session = useJmapSession()
   const accountId = useMemo(
-    () => accountIdFromSession(session.data, accounts.data?.[0]?.accountId),
+    () => accountIdFromSession(session.data, accounts.data?.[0]?.stalwartAccountId),
     [session.data, accounts.data],
   )
 

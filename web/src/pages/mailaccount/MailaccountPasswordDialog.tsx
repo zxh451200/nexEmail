@@ -1,9 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { AlertTriangle, Check, Copy, Download, KeyRound, RefreshCw, Trash2, Zap } from 'lucide-react'
+import { AlertTriangle, Check, Copy, Download, KeyRound, RefreshCw, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 import { Can } from '@/framework/auth/Can'
-import { useConfirm } from '@/framework/components/ConfirmDialog'
 import { EmptyState } from '@/framework/components/EmptyState'
 import { FormGrid, FormLayout } from '@/framework/components/FormLayout'
 import { ResponsiveDialog } from '@/framework/components/ResponsiveDialog'
@@ -17,10 +15,8 @@ import {
   isServiceUnavailable,
   useIssueMailaccountPassword,
   useMailaccountPasswords,
-  useRevokeMailaccountPassword,
   type IssuedPassword,
   type Mailaccount,
-  type MailaccountPassword,
 } from './api'
 
 /** 手机上的行内操作至少 44px；桌面恢复框架默认尺寸。 */
@@ -62,14 +58,11 @@ export function MailaccountPasswordDialog({
   provisioning,
 }: MailaccountPasswordDialogProps) {
   const { t, i18n } = useTranslation()
-  const confirm = useConfirm()
   const accountId = open ? account?.id : undefined
   const list = useMailaccountPasswords(accountId)
   const issue = useIssueMailaccountPassword()
-  const revokeMut = useRevokeMailaccountPassword()
 
   const [label, setLabel] = useState('')
-  const [expireDays, setExpireDays] = useState('')
   const [formError, setFormError] = useState<string | null>(null)
   /** 一次性明文只活在这里：关窗 / 换行即清空，不落 storage、不进 URL、不进日志。 */
   const [issued, setIssued] = useState<IssuedPassword | null>(null)
@@ -77,7 +70,6 @@ export function MailaccountPasswordDialog({
 
   useEffect(() => {
     setLabel('')
-    setExpireDays('')
     setFormError(null)
     setIssued(null)
     setCopied('idle')
@@ -93,19 +85,12 @@ export function MailaccountPasswordDialog({
       setFormError(t('mailaccount.password.labelRequired'))
       return
     }
-    const raw = expireDays.trim()
-    const days = raw === '' ? 0 : Math.trunc(Number(raw))
-    if (!Number.isFinite(days) || days < 0 || days > 3650) {
-      setFormError(t('mailaccount.password.expireDaysRange'))
-      return
-    }
     setFormError(null)
     try {
-      const res = await issue.mutateAsync({ accountId: account.id, data: { label: name, expireDays: days } })
+      const res = await issue.mutateAsync({ accountId: account.id, data: { label: name } })
       setIssued(res)
       setCopied('idle')
       setLabel('')
-      setExpireDays('')
     } catch (err) {
       setFormError(errorText(err, t('mailaccount.password.issueFailed')))
     }
@@ -131,27 +116,12 @@ export function MailaccountPasswordDialog({
     const url = URL.createObjectURL(new Blob([body], { type: 'text/plain;charset=utf-8' }))
     const a = document.createElement('a')
     a.href = url
-    a.download = `app-password-${fileStem(issued.label) || issued.id}.txt`
+    a.download = `mailbox-password-${fileStem(issued.label) || issued.id}.txt`
     a.rel = 'noopener'
     document.body.appendChild(a)
     a.click()
     a.remove()
     URL.revokeObjectURL(url)
-  }
-
-  const revoke = async (row: MailaccountPassword) => {
-    const ok = await confirm({
-      destructive: true,
-      title: t('mailaccount.password.action.revoke'),
-      description: t('mailaccount.password.revokeConfirm', { label: row.label || row.id }),
-    })
-    if (!ok) return
-    try {
-      await revokeMut.mutateAsync({ accountId: account.id, passwordId: row.id })
-      toast.success(t('mailaccount.password.revokeSuccess'))
-    } catch (err) {
-      toast.error(errorText(err, t('mailaccount.password.revokeFailed')))
-    }
   }
 
   const rows = list.data ?? []
@@ -211,7 +181,7 @@ export function MailaccountPasswordDialog({
 
       <Can perm="mailaccount:edit">
         <FormLayout onSubmit={submitIssue} className="gap-3">
-          <FormGrid cols={2}>
+          <FormGrid cols={1}>
             <div className="flex flex-col gap-1">
               <label className="text-xs text-muted-foreground" htmlFor="mailaccount-password-label">
                 {t('mailaccount.password.field.label')}
@@ -226,30 +196,12 @@ export function MailaccountPasswordDialog({
                 aria-invalid={formError ? true : undefined}
               />
             </div>
-            <div className="flex flex-col gap-1">
-              <label className="text-xs text-muted-foreground" htmlFor="mailaccount-password-expire">
-                {t('mailaccount.password.field.expireDays')}
-              </label>
-              <Input
-                id="mailaccount-password-expire"
-                value={expireDays}
-                onChange={(e) => setExpireDays(e.target.value)}
-                type="number"
-                inputMode="numeric"
-                min={0}
-                max={3650}
-                step={1}
-                disabled={!account.provisioned || issue.isPending}
-                placeholder={t('mailaccount.password.expireDaysPlaceholder')}
-              />
-            </div>
           </FormGrid>
           <div className="flex flex-wrap items-center gap-2">
             <Button type="submit" size="sm" className={TOUCH} disabled={!account.provisioned || issue.isPending}>
               <KeyRound aria-hidden="true" />
               {issue.isPending ? t('mailaccount.password.issuing') : t('mailaccount.password.action.issue')}
             </Button>
-            <span className="text-xs text-muted-foreground">{t('mailaccount.password.expireDaysHint')}</span>
           </div>
           {formError ? (
             <p role="alert" className="text-sm text-destructive">
@@ -261,6 +213,7 @@ export function MailaccountPasswordDialog({
 
       <section className="flex flex-col gap-2">
         <h3 className="text-sm font-semibold text-foreground">{t('mailaccount.password.listTitle')}</h3>
+        <p className="text-xs text-muted-foreground">{t('mailaccount.password.singleHint')}</p>
 
         {list.isLoading ? (
           <div className="flex flex-col gap-2">
@@ -309,20 +262,6 @@ export function MailaccountPasswordDialog({
                       {row.revoked ? t('mailaccount.password.revoked') : t('mailaccount.password.active')}
                     </Badge>
                   </div>
-                  {!row.revoked ? (
-                    <Can perm="mailaccount:edit">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className={cn(TOUCH, 'text-destructive')}
-                        disabled={revokeMut.isPending}
-                        onClick={() => revoke(row)}
-                      >
-                        <Trash2 aria-hidden="true" />
-                        {t('mailaccount.password.action.revoke')}
-                      </Button>
-                    </Can>
-                  ) : null}
                 </div>
 
                 <dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1 text-xs md:grid-cols-2">

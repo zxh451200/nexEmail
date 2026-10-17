@@ -1,7 +1,7 @@
 {
   "mailaccount": {
     "menu": "Mail accounts",
-    "description": "Maintain corporate mailboxes, provision them on the mail service, and issue or revoke client passwords",
+    "description": "Maintain corporate mailboxes and provision, rotate or disable their mailbox password on the mail service",
     "searchPlaceholder": "Search mailbox / display name",
     "empty": "No mail accounts yet",
     "action": {
@@ -15,7 +15,7 @@
       "email": "Email",
       "userId": "User",
       "displayName": "Display name",
-      "quotaMb": "Quota (MB)",
+      "quotaMb": "Quota (MB, local ledger only)",
       "status": "Status",
       "lastSyncAt": "Last sync",
       "provisioned": "Provisioning"
@@ -24,55 +24,56 @@
       "yes": "Provisioned",
       "no": "Not provisioned"
     },
-    "provisionConfirm": "Provision {{email}} on the mail service? The domain and account will be created and a first client password is generated automatically. Its plaintext is never returned; to hand the password to the user, issue a new one under \"Passwords\".",
+    "provisionConfirm": "Provision {{email}} on the mail service? The domain and account will be created along with the one password this mailbox is allowed to have (webmail and mail clients share it). Its plaintext is never returned; to hand a password to the user, rotate it under \"Passwords\" — the new plaintext is shown once.",
     "provisionSuccess": "Provisioned",
     "provisionFailed": "Provisioning failed",
     "validation": {
       "emailRequired": "Email is required"
     },
     "password": {
-      "title": "Client passwords",
-      "listTitle": "Password ledger",
-      "empty": "No passwords yet",
-      "emptyHint": "Issue one for the mail client; the plaintext is shown only once.",
-      "loadFailed": "Failed to load the password ledger",
+      "title": "Mailbox password",
+      "listTitle": "Password history",
+      "singleHint": "Measured upstream limit: each mailbox allows exactly one password, so per-device issuance and per-entry revocation are not possible. Each row below is one rotation or disable record; only the newest row is live, and rotating invalidates every client.",
+      "empty": "No password records yet",
+      "emptyHint": "Rotating writes a new mailbox password and shows its plaintext once. Webmail and mail clients share this password.",
+      "loadFailed": "Failed to load the password records",
       "unavailableTitle": "Mail service unavailable",
       "retry": "Retry",
-      "notProvisioned": "This mailbox is not provisioned on the mail service yet. Provision it before issuing a password.",
+      "notProvisioned": "This mailbox is not provisioned on the mail service yet. Provision it before setting a password.",
       "field": {
-        "label": "Name / purpose",
+        "label": "Note",
         "expireDays": "Validity (days)",
         "password": "Password"
       },
-      "labelPlaceholder": "e.g. Office Outlook",
+      "labelPlaceholder": "e.g. rotated 2026-10, handed to the user",
       "expireDaysPlaceholder": "Empty means it never expires",
       "expireDaysHint": "Empty or 0 means no expiry; up to 3650 days.",
       "expireDaysRange": "Validity must be a whole number between 0 and 3650",
-      "labelRequired": "Please enter a password name",
+      "labelRequired": "Please enter a note",
       "action": {
-        "issue": "New password",
+        "issue": "Rotate password",
         "copy": "Copy",
-        "revoke": "Revoke"
+        "revoke": "Revoke current password"
       },
-      "issuing": "Issuing…",
-      "issueFailed": "Failed to issue the password",
+      "issuing": "Rotating…",
+      "issueFailed": "Failed to rotate the password",
       "once": {
         "title": "This password is shown only once",
-        "warning": "Copy or download it now. Once this window is closed it can never be shown again; if it leaks or is lost, revoke it and issue a new one."
+        "warning": "This is the mailbox's single password, shared by webmail and every mail client. Copy or download it now; once this window is closed it can never be shown again, and if it leaks or is lost you can only revoke it and rotate a new one."
       },
       "copied": "Copied",
       "copyFailed": "The browser blocked auto-copy. Please select the text and copy it manually.",
       "closeAck": "Saved it, close",
-      "revokeConfirm": "Revoke the password \"{{label}}\"? Clients using it will stop sending and receiving mail immediately and must switch to a new password.",
+      "revokeConfirm": "Revoke the password of \"{{label}}\"? Revoking clears the one credential the mailbox has on the mail service: webmail and every mail client stop authenticating at once, while the mailbox and its messages are kept. Rotate a new password to restore access.",
       "revokeSuccess": "Revoked",
       "revokeFailed": "Failed to revoke",
       "revoked": "Revoked",
-      "active": "Active",
-      "unnamed": "Unnamed password",
+      "active": "Live",
+      "unnamed": "Unnamed record",
       "createdAt": "Created",
       "lastUsedAt": "Last used",
       "neverUsed": "Never used",
-      "appPasswordId": "Service ID"
+      "appPasswordId": "Upstream credential ID"
     },
     "alias": {
       "title": "Receive aliases",

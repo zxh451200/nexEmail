@@ -2,7 +2,8 @@ package mailaccount
 
 import (
 	"context"
-	"strings"
+	"crypto/rand"
+	"encoding/base64"
 	"time"
 
 	"go.uber.org/zap"
@@ -17,18 +18,36 @@ import (
 
 // 开通流程的默认参数。
 const (
-	// DefaultAppPasswordLabel 是开通时自动建的那把口令的标签。
-	DefaultAppPasswordLabel = "默认口令"
-	// DefaultPasswordExpireDays = 0 表示不过期：内部自用，宁可长期有效也不要哪天突然收不到信。
-	DefaultPasswordExpireDays = 0
+	// DefaultPasswordLabel 是台账里代表「当前邮箱口令」那条记录的标签。
+	DefaultPasswordLabel = "邮箱口令"
 )
 
-// Provision 在 Stalwart 侧建好域/账号并签发一把应用专用口令，明文只加密落库、不回传。
+// generateMailPassword 生成一把邮箱口令：16 字节（128 bit）base64url。
+// 字符集只有 A-Za-z0-9-_，为的是能在命令行、邮件客户端与配置文件里原样粘贴，不需要转义。
+func generateMailPassword() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", response.Internal().Wrap(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+// Provision 在 Stalwart 侧建好域与账号，口令由本模块生成后加密落库、不回传。
 // 成功与失败都会写 mail_sync_log（detail 不含任何凭据），failed 的记录由补偿 worker 重试。
 func (s *Service) Provision(ctx context.Context, accountID idgen.ID) error {
 	err := s.doProvision(ctx, accountID)
 	s.recordSync(ctx, SyncKindProvision, accountID.String(), err)
 	return err
+}
+
+// retryContext 用日志行自带的租户新建一个干净的 ctx。
+//
+// 不能直接在 worker 传进来的 ctx 上叠 tenant.With：那个 ctx 带着 tenant.Skip，
+// 而框架的租户插件是先看 Skip 再看租户（core/database/model.go 的 tenantScope），
+// 叠上去等于没加——补偿路径的读写不受租户过滤，而且新建的 mail_sync_log 会以 tenant_id=0 落库。
+// 代价是丢掉 worker 的取消信号；上游调用本来就按 settings 的超时逐次限时，补偿是后台任务，可接受。
+func retryContext(tenantID int64) context.Context {
+	return tenant.With(context.Background(), idgen.ID(tenantID))
 }
 
 // RetryFromLog 是补偿 worker 的入口（签名与 internal/mail/sync 的 Retry 一致）。
@@ -40,15 +59,15 @@ func (s *Service) RetryFromLog(ctx context.Context, tk syncworker.Task) error {
 		if err != nil {
 			return err
 		}
-		return s.ReconcileAliases(tenant.With(ctx, idgen.ID(tk.TenantID)), id)
+		return s.ReconcileAliases(retryContext(tk.TenantID), id)
 	}
-	if tk.Kind == SyncKindScim {
+	if tk.Kind == SyncKindPrincipal {
 		// 目录同步失败：以本地状态为准重推一次，幂等可反复执行。
 		id, err := idgen.Parse(tk.Target)
 		if err != nil || id == 0 {
 			return badReq("同步日志的 target 不是合法账号 ID")
 		}
-		return s.SetPrincipalActive(tenant.With(ctx, idgen.ID(tk.TenantID)), id)
+		return s.SetPrincipalActive(retryContext(tk.TenantID), id)
 	}
 	if tk.Kind != SyncKindProvision {
 		return syncworker.ErrNoRetry // 口令一类失败只能人工重来，不自动补偿
@@ -57,8 +76,7 @@ func (s *Service) RetryFromLog(ctx context.Context, tk syncworker.Task) error {
 	if err != nil || id == 0 {
 		return badReq("同步日志的 target 不是合法账号 ID")
 	}
-	// worker 跑在 tenant.Skip 的 context 上，这里按日志行自己的租户还原隔离范围。
-	cctx := tenant.With(ctx, idgen.ID(tk.TenantID))
+	cctx := retryContext(tk.TenantID)
 	m, err := s.get(cctx, id)
 	if err != nil {
 		return err
@@ -75,6 +93,9 @@ func (s *Service) RetryFromLog(ctx context.Context, tk syncworker.Task) error {
 }
 
 // doProvision 是真正的开通步骤序列。
+//
+// 实测决定了这个形状：社区版一个账号只有一把 Password 凭据，且 x:AppPassword 建不出来，
+// 所以口令在这里生成、随创建请求一次性提交、立刻加密落库；不再有「签发/吊销应用口令」这一步。
 func (s *Service) doProvision(ctx context.Context, accountID idgen.ID) error {
 	m, err := s.get(ctx, accountID)
 	if err != nil {
@@ -82,7 +103,7 @@ func (s *Service) doProvision(ctx context.Context, accountID idgen.ID) error {
 	}
 	if m.isProvisioned() {
 		return response.Conflict("error.conflict").
-			WithMsg("该邮箱已开通；要更换凭据请在「应用专用口令」里签发新口令并吊销旧的")
+			WithMsg("该邮箱已开通；要更换口令请用「重置邮箱口令」")
 	}
 	domain := domainOf(m.Email)
 	if domain == "" {
@@ -92,59 +113,50 @@ func (s *Service) doProvision(ctx context.Context, accountID idgen.ID) error {
 	if err != nil {
 		return err
 	}
-	display := orDefault(m.DisplayName, m.Email[:strings.Index(m.Email, "@")])
+
+	password, err := generateMailPassword()
+	if err != nil {
+		return err
+	}
+	defer func() { password = "" }() // 不指望 GC，只是别让明文继续在栈上漂
 
 	// 1) 域（= 租户）先就位。
 	domainID, err := gw.EnsureDomain(ctx, domain)
 	if err != nil {
 		return upstreamErr(err)
 	}
-	// 2) 账号。
-	stAccountID, principalID, err := gw.EnsureAccount(ctx, domainID, m.Email, display)
+	// 2) 账号 + 初始口令一起创建（上游不接受「先建号再补口令」）。
+	stAccountID, err := gw.EnsureAccount(ctx, domainID, m.Email, password)
 	if err != nil {
 		return upstreamErr(err)
 	}
-	// 3) 配额：失败不阻断开通（配额只影响容量体验），只记 warning。
-	if m.QuotaMb > 0 {
-		if err := gw.SetQuota(ctx, principalID, m.QuotaMb); err != nil {
-			s.log.Warn("mailaccount: 设置配额失败（不影响开通）",
-				zap.String("principalId", principalID), zap.Error(err))
-		}
-	}
-	// 4) 应用专用口令：明文只在这一次存在，随即加密。
-	password, appPasswordID, err := gw.CreateAppPassword(ctx, principalID, DefaultAppPasswordLabel, DefaultPasswordExpireDays)
-	if err != nil {
+	// 3) 把这次生成的口令显式写回上游凭据。EnsureAccount 命中已存在的账号时**故意不换口令**
+	//    （幂等，也不该覆盖别人的凭据），少了这一步就会有这种状态：上游建号成功、本地落库失败，
+	//    重试时新生成一把口令存进密文列，上游却还是旧的那把 —— webmail 从此恒 401。
+	if err := gw.SetCredential(ctx, domainID, stAccountID, password); err != nil {
 		return upstreamErr(err)
 	}
-	defer func() { password = "" }() // 早点放开引用（不指望 GC，只是别继续漂在栈上）
+	// 配额不下发：实测这一版管理面没有可写的配额属性，quota_mb 只是本地台账。
 	// secret.Default() 在 router 启动时才初始化：每次现取，绝不缓存。
 	cipherText, err := secret.Encrypt(password)
 	if err != nil {
 		return response.Internal().Wrap(err)
 	}
 
-	// 5) 落库：账号行 + 一条默认口令台账。
+	// 3) 落库。principal 列写同一个 id：实测普通账号的管理对象 id 就是它的 JMAP accountId，
+	//    留着这一列只为兼容已有台账。
 	now := time.Now().UTC()
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Transaction 的 tx 不继承 WithContext 的 ctx：这里显式带上，
 		// 否则租户条件与 BeforeCreate 的租户填充都会失去上下文（框架的 tenant 插件按 ctx 生效）。
 		tx = tx.WithContext(ctx)
-		if e := tx.Model(&Mailaccount{}).Where("id = ?", int64(m.ID)).Updates(map[string]any{
+		return tx.Model(&Mailaccount{}).Where("id = ?", int64(m.ID)).Updates(map[string]any{
 			"stalwart_domain_id":    domainID,
 			"stalwart_account_id":   stAccountID,
-			"stalwart_principal_id": principalID,
+			"stalwart_principal_id": stAccountID,
 			"cred_cipher":           cipherText,
 			"last_sync_at":          now,
-		}).Error; e != nil {
-			return e
-		}
-		row := &MailAppPassword{
-			AccountID:     m.ID,
-			Label:         DefaultAppPasswordLabel,
-			CredCipher:    cipherText,
-			AppPasswordID: appPasswordID,
-		}
-		return tx.Create(row).Error
+		}).Error
 	})
 	if err != nil {
 		return response.Internal().Wrap(err)

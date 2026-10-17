@@ -156,7 +156,12 @@ type fakeResolver struct {
 }
 
 func defaultCreds() map[string]string {
-	return map[string]string{"A1": "secret-7", "A2": "secret-7", "A3": "other-7"}
+	// 凭据形式是 `邮箱地址:口令`（实测数据面只认 Basic），代理侧只负责 base64。
+	return map[string]string{
+		"A1": "u1@x.test:secret-7",
+		"A2": "u1@x.test:secret-7",
+		"A3": "u3@x.test:other-7",
+	}
 }
 
 func (f *fakeResolver) CredentialFor(_ context.Context, userID int64, accountID string) (string, error) {

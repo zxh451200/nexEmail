@@ -3,6 +3,8 @@ package mailaccount
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 
+	"nexemail/core/response"
 	"nexemail/core/secret"
 	"nexemail/core/tenant"
 	"nexemail/pkg/idgen"
@@ -23,6 +26,7 @@ const (
 	testUserID  = int64(100)
 	otherUserID = int64(999)
 	stAccount   = "acct-stalwart-1"
+	stEmail     = "zhang@corp.example"
 )
 
 var testCiphertext string
@@ -67,14 +71,20 @@ func newTestSvc(t *testing.T) (*Service, sqlmock.Sqlmock, context.Context) {
 }
 
 // accountRows 造一行邮箱：cred_cipher 里是真密文，用来验证它不会外泄。
+// stalwart_principal_id 留空：实测普通账号的管理对象 id 就是它的 JMAP accountId，
+// 不再有独立的 principalId（列只是历史台账兼容）。
 func accountRows(userID int64, status string) *sqlmock.Rows {
+	return rowsWith(userID, status, testCiphertext)
+}
+
+func rowsWith(userID int64, status, credCipher string) *sqlmock.Rows {
 	return sqlmock.NewRows([]string{
 		"id", "tenant_id", "email", "user_id", "status", "quota_mb",
 		"cred_cipher", "stalwart_account_id", "stalwart_principal_id", "stalwart_domain_id",
 		"created_at", "updated_at",
 	}).AddRow(
-		int64(5001), int64(1), "zhang@corp.example", userID, status, 0,
-		testCiphertext, stAccount, "prin-1", "dom-1",
+		int64(5001), int64(1), stEmail, userID, status, 0,
+		credCipher, stAccount, "", "dom-1",
 		time.Now(), time.Now(),
 	)
 }
@@ -88,6 +98,15 @@ func assertNoSecret(t *testing.T, label, s string) {
 	if strings.Contains(s, testCiphertext) {
 		t.Fatalf("%s 泄漏了凭据密文: %s", label, s)
 	}
+}
+
+// responseCode 取 response.Error 的 HTTP 码；不是 response.Error 就返回 0。
+func responseCode(err error) int {
+	var e *response.Error
+	if errors.As(err, &e) {
+		return e.Status
+	}
+	return 0
 }
 
 // TestCredentialForWrongOwner ①：stalwart_account_id 属于别人 → 必须拒绝，且错误串不含凭据。
@@ -122,7 +141,54 @@ func TestCredentialForDisabled(t *testing.T) {
 	assertNoSecret(t, "错误串", err.Error())
 }
 
-// TestCredentialForHappyPath 正向：属主 + 启用才能拿到解密后的明文。
+// TestCredentialForUniformDenial ④：四种拒绝原因（不存在 / 不属于你 / 已停用 / 未开通 / 密文坏了）
+// 必须给出**一模一样**的 403 文案。
+// 这个接口的调用者是浏览器，文案有差别就等于把它变成账号存在性探测器。
+func TestCredentialForUniformDenial(t *testing.T) {
+	setupSecret(t)
+	cases := []struct {
+		name string
+		user int64 // 请求者
+		rows *sqlmock.Rows
+	}{
+		{"查无此行", testUserID, sqlmock.NewRows([]string{"id"})},
+		{"属于别人", testUserID, accountRows(otherUserID, StatusEnabled)},
+		{"已停用", testUserID, accountRows(testUserID, StatusDisabled)},
+		{"未开通（无凭据列）", testUserID, rowsWith(testUserID, StatusEnabled, "")},
+		{"密文解不开", testUserID, rowsWith(testUserID, StatusEnabled, "enc:v1:corrupt-corrupt-corrupt")},
+	}
+	var want string
+	for i, tc := range cases {
+		s, mock, ctx := newTestSvc(t)
+		mock.MatchExpectationsInOrder(false)
+		mock.ExpectQuery("mailaccount").WillReturnRows(tc.rows)
+		_ = mock.ExpectExec("mailaccount").WillReturnResult(sqlmock.NewResult(0, 1))
+
+		got, err := s.CredentialFor(ctx, tc.user, stAccount)
+		if err == nil {
+			t.Fatalf("%s：必须拒绝，却返回了 %q", tc.name, got)
+		}
+		if got != "" {
+			t.Fatalf("%s：拒绝时不能返回任何凭据内容（长度 %d）", tc.name, len(got))
+		}
+		if code := responseCode(err); code != http.StatusForbidden {
+			t.Fatalf("%s：统一拒绝必须是 403，实际 %d: %v", tc.name, code, err)
+		}
+		assertNoSecret(t, tc.name+"错误串", err.Error())
+		if i == 0 {
+			want = err.Error()
+			continue
+		}
+		if err.Error() != want {
+			t.Fatalf("%s：拒绝文案与首例不一致（存在性泄漏）\n got=%q\nwant=%q", tc.name, err.Error(), want)
+		}
+	}
+}
+
+// TestCredentialForHappyPath 正向：属主 + 启用才能拿到凭据。
+// 实测数据面（session/jmap/upload/download）**只接受 Basic**，Bearer <邮箱口令> 一律 401，
+// 所以这里的返回值形状是 `邮箱地址:口令`，由代理 base64 进 Authorization 头。
+// 少一半（只给口令）或形式写错，webmail 会全线 401 —— 这条断言就是防止那种改动。
 func TestCredentialForHappyPath(t *testing.T) {
 	setupSecret(t)
 	s, mock, ctx := newTestSvc(t)
@@ -135,8 +201,32 @@ func TestCredentialForHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("属主且启用时应当取到凭据: %v", err)
 	}
-	if got != testPlain {
-		t.Fatalf("取到的凭据不是原始明文")
+	if got != stEmail+":"+testPlain {
+		t.Fatalf("凭据必须是 `邮箱地址:口令`，实际 %q", redact(t, got))
+	}
+	email, pass, found := strings.Cut(got, ":")
+	if !found || email != stEmail || pass != testPlain {
+		t.Fatalf("凭据拆不出「地址 + 口令」两段: %q", redact(t, got))
+	}
+	if strings.Contains(got, testCiphertext) || strings.Contains(got, secret.Prefix) {
+		t.Fatal("返回的是密文，不是可登录的明文")
+	}
+	// 地址段只能出现一次冒号分隔：口令里带冒号会让 Basic 解析错位。
+	if strings.Contains(pass, ":") {
+		t.Fatal("口令里不许有冒号")
+	}
+}
+
+// TestCredentialForEmptyAccountID：空对象 id 直接 400，且不去查库
+// （否则任何人用一个空串就能把这条 SQL 打热）。
+func TestCredentialForEmptyAccountID(t *testing.T) {
+	setupSecret(t)
+	s, mock, ctx := newTestSvc(t)
+	if _, err := s.CredentialFor(ctx, testUserID, "   "); err == nil {
+		t.Fatal("空 accountId 必须拒绝")
+	}
+	if e := mock.ExpectationsWereMet(); e != nil {
+		t.Fatalf("不该发出任何查询: %v", e)
 	}
 }
 
@@ -156,7 +246,7 @@ func TestDTOsCarryNoCredential(t *testing.T) {
 	setupSecret(t)
 	m := &Mailaccount{}
 	m.ID = idgen.ID(5001)
-	m.Email = "zhang@corp.example"
+	m.Email = stEmail
 	m.UserID = idgen.ID(testUserID)
 	m.Status = StatusEnabled
 	m.CredCipher = testCiphertext
@@ -188,25 +278,41 @@ func TestDTOsCarryNoCredential(t *testing.T) {
 	}
 
 	// 口令台账同理。
-	pw := &MailAppPassword{AccountID: m.ID, Label: "默认口令", CredCipher: testCiphertext, AppPasswordID: "apw-1"}
+	pw := &MailAppPassword{AccountID: m.ID, Label: "邮箱口令", CredCipher: testCiphertext}
 	pwb, err := json.Marshal(pw.toPasswordView())
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertNoSecret(t, "PasswordView JSON", string(pwb))
+	if strings.Contains(strings.ToLower(string(pwb)), "cipher") {
+		t.Fatalf("台账视图泄漏密文字段: %s", pwb)
+	}
 }
 
 // TestSyncDetailRedacted：同步日志的 detail 不能带出凭据（纵深防御）。
 func TestSyncDetailRedacted(t *testing.T) {
 	setupSecret(t)
-	err := &fakeUpstreamErr{msg: "stalwart: x:AppPassword/set: 失败 " + testPlain}
+	err := &fakeUpstreamErr{msg: "stalwart: x:Account/set: 失败 " + testPlain}
 	d := safeDetail(err, testPlain)
 	assertNoSecret(t, "sync detail", d)
 	if !strings.Contains(d, "***") {
 		t.Fatalf("detail 里应当把凭据打码，实际：%q", d)
+	}
+	// 打码不许把原因一起吞掉：运维看得懂才能处理。
+	if !strings.Contains(d, "失败") {
+		t.Fatalf("打码后仍要保留上游原因: %q", d)
 	}
 }
 
 type fakeUpstreamErr struct{ msg string }
 
 func (e *fakeUpstreamErr) Error() string { return e.msg }
+
+// redact 把可能含凭据的文本打进测试失败信息前先打码，免得测试输出自己成为泄漏渠道。
+func redact(t *testing.T, s string) string {
+	t.Helper()
+	if strings.Contains(s, testPlain) {
+		return strings.ReplaceAll(s, testPlain, "***")
+	}
+	return s
+}

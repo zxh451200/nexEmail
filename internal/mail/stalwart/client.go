@@ -7,10 +7,12 @@ package stalwart
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -28,13 +30,19 @@ const (
 // maxResponse 是单次响应读取上限，避免异常大包打爆内存。
 const maxResponse = 4 << 20
 
-// Client 是 Stalwart 管理面客户端（单入口 POST {base}/api）。
+// APIPath 是管理面的入口。实测（Stalwart 0.16.26）管理面对象走 JMAP 主入口 /jmap/，
+// POST {base}/api 返回 404 —— 早先按旧文档写的 /api 是错的。
+const APIPath = "/jmap/"
+
+// Client 是 Stalwart 管理面客户端（单入口 POST {base}/jmap/）。
 type Client struct {
-	baseURL  string
-	adminKey string // 只在请求头里出现；不写日志、不进错误串
-	hc       *http.Client
-	timeout  time.Duration
-	log      *zap.Logger
+	baseURL   string
+	adminKey  string // Bearer token（能拿到 API key 时用）
+	adminUser string // Basic 用户名（社区版实测拿不到 API key 时的路径）
+	adminPass string // Basic 口令；三者都只在请求头里出现，不写日志、不进错误串
+	hc        *http.Client
+	timeout   time.Duration
+	log       *zap.Logger
 }
 
 // New 用邮箱配置创建客户端。配置不全时客户端仍可用，调用 Call 会返回 settings.ErrNotConfigured。
@@ -43,13 +51,28 @@ func New(cfg *settings.Config) *Client {
 		cfg = settings.Defaults()
 	}
 	c := &Client{
-		baseURL:  strings.TrimRight(cfg.URL, "/"),
-		adminKey: cfg.AdminKey(),
-		timeout:  cfg.Timeout(),
-		hc:       &http.Client{Timeout: cfg.Timeout()},
-		log:      zap.NewNop(),
+		baseURL:   trimAdminBase(cfg.StalwartURL()),
+		adminKey:  cfg.AdminKey(),
+		adminUser: cfg.AdminUser(),
+		adminPass: cfg.AdminPassword(),
+		timeout:   cfg.Timeout(),
+		hc:        &http.Client{Timeout: cfg.Timeout()},
+		log:       zap.NewNop(),
 	}
 	return c
+}
+
+// trimAdminBase 规范化 base，并剥掉 URL 里可能自带的 userinfo：
+// 凭据有独立的配置项，写在 URL 里会连同日志与请求目标一起把管理口令带出去
+// （Go 只打码它自己 url.Error 里的串，这里是手拼的字符串，没人兜底）。
+func trimAdminBase(raw string) string {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = nil
+	return strings.TrimRight(u.String(), "/")
 }
 
 // WithLogger 挂上 zap logger（只记 object 名、method 名、HTTP 状态码、RFC 7807 的 title/detail）。
@@ -63,9 +86,18 @@ func (c *Client) WithLogger(l *zap.Logger) *Client {
 // BaseURL 返回 Stalwart 的 base URL（不含密钥，可以安全出现在诊断信息里）。
 func (c *Client) BaseURL() string { return c.baseURL }
 
-// Ready 报告部署级配置是否齐备。
+// Ready 报告部署级配置是否齐备：base URL + 至少一种管理面凭据。
 func (c *Client) Ready() bool {
-	return c.baseURL != "" && c.adminKey != ""
+	return c.baseURL != "" && (c.adminKey != "" || (c.adminUser != "" && c.adminPass != ""))
+}
+
+// authHeader 拼出上游鉴权头：有 API key 用 Bearer，否则用 Basic（社区版实测路径）。
+// 返回值只进请求头，绝不允许写日志或错误串。
+func (c *Client) authHeader() string {
+	if c.adminKey != "" {
+		return "Bearer " + c.adminKey
+	}
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(c.adminUser+":"+c.adminPass))
 }
 
 // envelope 是 JMAP 请求体。
@@ -137,18 +169,18 @@ func (c *Client) Call(ctx context.Context, methodCalls any) (body []byte, status
 	callCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, c.baseURL+"/api", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, c.baseURL+APIPath, bytes.NewReader(payload))
 	if err != nil {
 		return nil, 0, fmt.Errorf("stalwart: 构造请求失败: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.adminKey)
+	req.Header.Set("Authorization", c.authHeader())
 
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		// err 里只含 URL 与传输层信息，不含请求头。
-		c.log.Warn("stalwart: 请求失败", zap.String("url", c.baseURL+"/api"), zap.Error(err))
+		c.log.Warn("stalwart: 请求失败", zap.String("url", c.baseURL+APIPath), zap.Error(err))
 		return nil, 0, fmt.Errorf("stalwart: 请求失败: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()

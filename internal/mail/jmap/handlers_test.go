@@ -49,7 +49,7 @@ func (u *upstream) mux() *http.ServeMux {
 	})
 	mux.HandleFunc("/jmap", func(w http.ResponseWriter, r *http.Request) {
 		u.jmapHits++
-		if r.Header.Get("Authorization") != "Bearer secret-7" {
+		if r.Header.Get("Authorization") != basicHeader("u1@x.test:secret-7") {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -137,8 +137,10 @@ func TestCallOwnershipGate(t *testing.T) {
 	if up.jmapHits != 1 {
 		t.Fatalf("owner: upstream hits = %d, want 1", up.jmapHits)
 	}
-	if strings.Contains(tailOf(up.authSeen), "secret-") == false {
-		t.Errorf("凭据没有由服务端注入: %v", up.authSeen)
+	// 上游必须看到服务端注入的 Basic 凭据（实测数据面只认 Basic）：
+	// 断言整个头而不是片段，这样代理哪天退回 Bearer 会立刻在这里变红。
+	if !strings.Contains(tailOf(up.authSeen), basicHeader("u1@x.test:secret-7")) {
+		t.Errorf("凭据没有以 Basic 形式由服务端注入: %v", up.authSeen)
 	}
 
 	h2, up2 := newHandler(t, nil)
@@ -240,15 +242,40 @@ func TestDownloadStreamsThroughProxy(t *testing.T) {
 	}
 }
 
-// 上游 session 自报的端点指向别处时，代理必须拒绝（同主机校验是凭据不外送的前提）。
-func TestForwardRefusesOffHostTarget(t *testing.T) {
+// 实测：上游 session 自报的是**绝对地址，主机是 Stalwart 自己配置的 hostname**（如
+// https://mail.local.test/jmap/）。代理只取它的 path，主机一律用部署时配置的 base。
+// 两个方向都要钉住：
+//   - 部署正确性：hostname 解析不到也必须能发信（这里若退回「照着 apiUrl 拨号」，
+//     off-host.invalid 解析失败 → 状态不再是 200，本测试立刻红）。
+//   - 凭据不外送：Basic 头只允许出现在配置的 base 上（假上游只统计自己收到的次数）。
+func TestForeignAPIHostInSessionIsIgnored(t *testing.T) {
 	h, up := newHandlerWithAPIHost(t, "http://off-host.invalid:9", nil)
 	w := post(t, routerFor(h, 7), "/mail/jmap", string(jmapGet))
-	if w.Code == http.StatusOK {
-		t.Fatalf("跨主机端点被转发，同主机校验已失效")
+	if w.Code != http.StatusOK {
+		t.Fatalf("代理照上游自报的主机拨号了（应只用 base+path）：status=%d body=%s", w.Code, w.Body.String())
 	}
-	if up.jmapHits != 0 {
-		t.Fatalf("跨主机目标被命中 %d 次", up.jmapHits)
+	if up.jmapHits != 1 {
+		t.Fatalf("jmapHits = %d, want 1（配置的 base 应当收到这一次调用）", up.jmapHits)
+	}
+	for _, a := range up.authSeen {
+		if a == "" {
+			t.Fatal("假上游没看到 Authorization，说明这次调用没走 base")
+		}
+	}
+}
+
+// 上游给的 URL 模板若解析不出 path，绝不能退化成「原样拨号」：宁可不转发。
+func TestUnparseableSessionURLIsDropped(t *testing.T) {
+	const base = "http://base.invalid"
+	for _, raw := range []any{nil, "", 1, "ftp://x/jmap", "://bad"} {
+		if got := toTemplateOn(base, raw); got != "" {
+			t.Errorf("toTemplateOn(%#v) = %q, 期望空串", raw, got)
+		}
+	}
+	got := toTemplateOn(base, "https://mail.local.test/jmap/download/{accountId}/{blobId}/{name}?accept={type}")
+	want := base + "/jmap/download/{accountId}/{blobId}/{name}?accept={type}"
+	if got != want {
+		t.Errorf("toTemplateOn 丢了主机以外的部分：\n got %q\nwant %q", got, want)
 	}
 }
 

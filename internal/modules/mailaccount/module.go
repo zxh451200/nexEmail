@@ -6,7 +6,6 @@ import (
 	"gorm.io/gorm"
 
 	"nexemail/core"
-	"nexemail/internal/mail/scim"
 	"nexemail/internal/mail/settings"
 	"nexemail/internal/mail/stalwart"
 	syncworker "nexemail/internal/mail/sync"
@@ -36,8 +35,7 @@ func (module) Register(r *gin.RouterGroup, d *core.Deps) {
 		d.Log.Warn("mailaccount: 读取邮箱配置失败，改用默认值", zap.Error(err))
 	}
 	gw := stalwart.New(cfg).WithLogger(d.Log)
-	ps := scim.New(cfg)
-	svc := NewService(d.DB, WithGateway(gw), WithPrincipalSync(ps), WithSettings(cfg), WithLogger(d.Log))
+	svc := NewService(d.DB, WithGateway(gw), WithSettings(cfg), WithLogger(d.Log))
 	h := NewHandler(svc)
 
 	// 目录同步：用户停用/删除 → 邮箱随之停用（不删号）。

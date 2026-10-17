@@ -162,7 +162,7 @@ func (h *Handler) Call(c *gin.Context) {
 		response.Fail(c, response.Internal())
 		return
 	}
-	up.Header.Set("Authorization", "Bearer "+cred)
+	up.Header.Set("Authorization", basicHeader(cred))
 	up.Header.Set("Content-Type", "application/json")
 	up.Header.Set("Accept", "application/json")
 
@@ -225,7 +225,7 @@ func (h *Handler) Upload(c *gin.Context) {
 		response.Fail(c, response.Internal())
 		return
 	}
-	up.Header.Set("Authorization", "Bearer "+cred)
+	up.Header.Set("Authorization", basicHeader(cred))
 	up.Header.Set("Content-Type", mime)
 
 	h.forward(c, up)
@@ -261,7 +261,7 @@ func (h *Handler) Download(c *gin.Context) {
 		response.Fail(c, response.Internal())
 		return
 	}
-	up.Header.Set("Authorization", "Bearer "+cred)
+	up.Header.Set("Authorization", basicHeader(cred))
 
 	h.forward(c, up)
 }

@@ -32,8 +32,12 @@ func (s *Service) CredentialFor(ctx context.Context, userID int64, stalwartAccou
 		return "", response.BadRequest("error.bad_request")
 	}
 	var m Mailaccount
-	// 只按对象 id 查（租户隔离仍由上下文自动追加）；归属与状态在下面显式校验。
-	err := s.db.WithContext(ctx).Where("stalwart_account_id = ?", stalwartAccountID).First(&m).Error
+	// 查询条件里就带上 user_id：上游的账号 id 很短（实测是 "d"、"b" 这种），
+	// 而 stalwart_account_id 上没有唯一索引（未开通的行存的是空串，不能加唯一）。
+	// 只按对象 id 取 First 会让「同 id 的两行」里 id 最小的那行永远赢，另一个人恒被拒。
+	// 归属与状态仍在下面显式校验（纵深防御，也保证拒绝文案完全一致）。
+	err := s.db.WithContext(ctx).
+		Where("stalwart_account_id = ? AND user_id = ?", stalwartAccountID, userID).First(&m).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", deniedCredential()
 	}
@@ -59,7 +63,9 @@ func (s *Service) CredentialFor(ctx context.Context, userID int64, stalwartAccou
 		return "", deniedCredential()
 	}
 	s.touchUsed(ctx, m.ID)
-	return plain, nil
+	// 实测数据面只认 Basic，所以凭据的形式是 `邮箱地址:口令`：
+	// 代理不解开它，只 base64 进 Authorization 头（见 internal/mail/jmap 的 basicHeader）。
+	return m.Email + ":" + plain, nil
 }
 
 // deniedCredential 是统一的拒绝：不区分「不存在 / 不属于你 / 已停用 / 未开通」，

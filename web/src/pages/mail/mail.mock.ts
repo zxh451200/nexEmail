@@ -220,10 +220,10 @@ let emails: MockEmail[] = [
     box: MB.inbox,
     from: { name: 'IT 帮助台', email: 'helpdesk@nexmail.dev' },
     to: [people.me],
-    subject: '邮件客户端专用口令即将过期',
+    subject: '邮件客户端需要更新口令',
     agoMin: 500,
-    text: '请在后台「邮箱账号」页重新签发客户端口令。',
-    html: '<p>请在后台<b>「邮箱账号」</b>页重新签发客户端口令。</p>',
+    text: '社区版每个邮箱只有一把口令：在后台「邮箱账号」页重置口令后，请在所有客户端里换成新口令。',
+    html: '<p>社区版每个邮箱只有一把口令：在后台<b>「邮箱账号」</b>页重置口令后，请在所有客户端里换成新口令。</p>',
   }),
   email({
     id: 'em-1009',
@@ -797,7 +797,9 @@ defineMock([
       {
         id: '1880000000000000101',
         email: people.me.email,
-        accountId: ACCOUNT_ID,
+        // 字段名照后端 View（dto.go 的 stalwartAccountId）：实测上游账号对象 id 就是它的 JMAP accountId
+        stalwartAccountId: ACCOUNT_ID,
+        provisioned: true,
         displayName: people.me.name ?? '',
         quotaMb: 5120,
         status: '1',
@@ -810,6 +812,22 @@ defineMock([
     handler: ({ body }) => {
       const req = body as JmapRequest
       if (!req?.methodCalls?.length) return mockError(400, 'empty methodCalls')
+      // 与真代理同规（internal/mail/jmap/rewrite.go 的 ParseRequest + handlers.go 的 resolveAll）：
+      // 管理面对象从数据面一律 403；每个方法调用都必须带 accountId，且必须同属一把凭据。
+      // mock 不拦这两条，前端就会写出线上被拒的请求，mock 也就失去了意义。
+      if ((req.using ?? []).some((u) => String(u).toLowerCase().startsWith('urn:stalwart:'))) {
+        return mockError(403, 'forbidden management urn')
+      }
+      for (const [method, args] of req.methodCalls) {
+        const name = String(method ?? '')
+        if (name.toLowerCase().startsWith('x:')) return mockError(403, 'forbidden management method')
+        if (!args || typeof (args as { accountId?: unknown }).accountId !== 'string') {
+          return mockError(400, 'accountId is required for every method call')
+        }
+        if ((args as { accountId: string }).accountId !== ACCOUNT_ID) {
+          return mockError(403, 'forbidden account')
+        }
+      }
       const methodResponses = req.methodCalls.map(([method, args, callId]) => {
         try {
           return [method, dispatch(method, args ?? {}), callId]

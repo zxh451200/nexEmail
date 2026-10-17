@@ -35,12 +35,16 @@ export interface ProvisionResult {
   provisioned: boolean
 }
 
-/** 口令台账行（GET /mailaccounts/:id/passwords，数组不分页；不含明文也不含密文）。 */
+/**
+ * 口令台账行（GET /mailaccounts/:id/passwords，数组不分页；不含明文也不含密文）。
+ * 社区版邮件服务每个邮箱只有一把口令，所以这张表是**轮换历史**：未失效的那一行最多一条，
+ * 其余都是 revoked=true 的历史记录。
+ */
 export interface MailaccountPassword {
   id: string
   accountId: string
   label: string
-  /** Stalwart 侧对象 id，不是凭据 */
+  /** 上游不回填凭据编号（实测 x:AppPassword 建不出来），所以现在恒为空串 */
   appPasswordId: string
   revoked: boolean
   lastUsedAt: string | null
@@ -48,14 +52,14 @@ export interface MailaccountPassword {
   updatedAt: string
 }
 
-/** 签发响应：台账字段 + 只出现一次的明文。 */
+/** 重置响应：台账字段 + 只出现一次的明文。 */
 export interface IssuedPassword extends MailaccountPassword {
   password: string
 }
 
 export interface MailaccountPasswordForm {
   label: string
-  /** 0 或缺省表示不过期（后端 bounds：min=0,max=3650） */
+  /** 当前后端一律拒绝 >0（上游支持 expiresAt，但我们还没接进写凭据的签名），留空即不过期。 */
   expireDays?: number
 }
 
@@ -113,21 +117,15 @@ export function useMailaccountPasswords(accountId?: string) {
   })
 }
 
-/** 签发一把新口令：返回体里的 password 是明文，只显示一次，关掉就取不回来。 */
+/**
+ * 重置邮箱口令：上游写成功才回显新明文。
+ * 社区版一个邮箱只有一把口令，所以这一步会让**网页端与所有第三方客户端**都要改用新口令。
+ */
 export function useIssueMailaccountPassword() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ accountId, data }: { accountId: string; data: MailaccountPasswordForm }) =>
       api.post<IssuedPassword>(`/mailaccounts/${accountId}/passwords`, data, silent),
-    onSuccess: () => qc.invalidateQueries({ queryKey: KEY }),
-  })
-}
-
-export function useRevokeMailaccountPassword() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: ({ accountId, passwordId }: { accountId: string; passwordId: string }) =>
-      api.del<{ revoked: boolean }>(`/mailaccounts/${accountId}/passwords/${passwordId}`, undefined, silent),
     onSuccess: () => qc.invalidateQueries({ queryKey: KEY }),
   })
 }

@@ -9,9 +9,11 @@ package jmap
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -29,8 +31,17 @@ const (
 
 // Resolver 把「NexAdmin 用户 + Stalwart accountId」换成可用的凭据。
 // 归属不成立或账号停用时必须返回错误，代理据此拒绝转发。
+//
+// 凭据的形式是 `邮箱地址:口令`：实测（Stalwart 0.16.26）数据面只接受 Basic，
+// Bearer <邮箱口令> 一律 401，所以约定由 Resolver 组装成这一串，代理只把它 base64 进请求头。
 type Resolver interface {
 	CredentialFor(ctx context.Context, userID int64, accountID string) (string, error)
+}
+
+// basicHeader 把凭据拼成上游 Authorization 头。返回值含明文口令：
+// 绝不允许写日志、拼进错误串或回给浏览器。
+func basicHeader(cred string) string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(cred))
 }
 
 // AccountPicker 在浏览器没指定 accountId 时选出该用户的默认邮箱。
@@ -121,7 +132,7 @@ func (p *Proxy) session(ctx context.Context, cred string) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+cred)
+	req.Header.Set("Authorization", basicHeader(cred))
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := p.hc.Do(req)
@@ -137,9 +148,13 @@ func (p *Proxy) session(ctx context.Context, cred string) (*session, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
 		return nil, ErrUpstream
 	}
-	api, _ := doc["apiUrl"].(string)
-	upload, _ := doc["uploadUrl"].(string)
-	download, _ := doc["downloadUrl"].(string)
+	// 上游 session 里的三个 URL 是**绝对地址，带它自己配置的主机名**（实测：apiUrl =
+	// https://mail.local.test/jmap/）。代理绝不能照着它去拨号——那等于让上游决定我们连哪台机器，
+	// 而且当 Stalwart 的 server.hostname 与应用服务器能解析到的地址不一致时直接连不上。
+	// 所以这里只取它的 path 与 query 模板，主机与 scheme 一律用部署时配置的 base。
+	api := toTemplateOn(p.base, doc["apiUrl"])
+	upload := toTemplateOn(p.base, doc["uploadUrl"])
+	download := toTemplateOn(p.base, doc["downloadUrl"])
 	if api == "" {
 		return nil, ErrUpstream
 	}
@@ -171,4 +186,28 @@ func (p *Proxy) evictLocked() {
 func hash(cred string) string {
 	sum := sha256.Sum256([]byte(cred))
 	return hex.EncodeToString(sum[:])
+}
+
+// toTemplateOn 把 session 文档里的一个 URL 收敛成「配置的 base + 它自己的 path/query」。
+// 上游给的主机名与 scheme 一概不用（实测 apiUrl 是绝对地址，带 Stalwart 自己配置的 hostname）；
+// 解析不出来、不是 http(s)、或没有 path 的返回空串，由调用方判失败。
+// 这样代理既不会让上游决定我们连哪台机器，也不会因为对端 hostname 解析不到而瘫痪。
+func toTemplateOn(base string, v any) string {
+	raw, ok := v.(string)
+	if !ok || raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !strings.HasPrefix(u.Path, "/") {
+		// 相对值（"jmap/"）会被拼成 base+jmap/ 这种畸形地址；宁可不转发。
+		return ""
+	}
+	if u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https" {
+		return ""
+	}
+	out := strings.TrimRight(base, "/") + u.Path
+	if u.RawQuery != "" {
+		out += "?" + u.RawQuery
+	}
+	return out
 }

@@ -220,11 +220,14 @@ export interface CallResult<T = Record<string, unknown>> {
 /* 本项目选定的邮箱账号（session + /mail/accounts 合成）                  */
 /* ------------------------------------------------------------------ */
 
-/** GET /mail/accounts —— 本用户名下邮箱 */
+/** GET /mail/accounts —— 本用户名下邮箱（形状照 internal/modules/mailaccount 的 View 白名单） */
 export interface MailAccountItem {
   id: string
   email: string
-  accountId: string
+  /** 上游账号对象 id，同时就是它的 JMAP accountId（实测两者相等）。字段名与后端 View 一致，别自造 */
+  stalwartAccountId: string
+  /** 没开通的行没有可用凭据，代理会 403，所以选账号时要看它 */
+  provisioned: boolean
   displayName: string
   quotaMb: number
   status: string

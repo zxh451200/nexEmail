@@ -12,12 +12,13 @@ import (
 
 // 真机 spike：默认跳过，配好环境变量才跑。
 //
-//	NEXADMIN_MAIL_URL          Stalwart 地址，例如 https://mail.intranet
+//	NEXADMIN_MAIL_URL           Stalwart 地址，例如 https://mail.intranet
 //	NEXADMIN_MAIL_SPIKE_ACCOUNT JMAP accountId（从 session 文档的 accounts 里取）
-//	NEXADMIN_MAIL_SPIKE_CRED   该账号的 App Password
+//	NEXADMIN_MAIL_SPIKE_CRED    该账号的凭据，形式是 `邮箱地址:口令`（实测数据面只认 Basic）
 //
 // 跑法：go test ./internal/mail/jmap/ -run TestSpike -v
-// 它验证的是设计文档里标记为「未确认」的事实，不通就不要往下开发。
+// 字段形状与鉴权方式已在 0.16.26 实测（见 internal/mail/stalwart/admin.go 末尾的实测记录），
+// 这条闸门的作用变成：升级 Stalwart 后确认这些事实仍然成立。
 func TestSpikeAgainstRealStalwart(t *testing.T) {
 	base := os.Getenv("NEXADMIN_MAIL_URL")
 	accountID := os.Getenv("NEXADMIN_MAIL_SPIKE_ACCOUNT")
@@ -44,8 +45,17 @@ func TestSpikeAgainstRealStalwart(t *testing.T) {
 		}
 	}
 
-	// 2. 最小 JMAP 调用：Mailbox/query + Email/query，确认方法名与错误形状与规范一致。
-	resp := jmapCall(t, hc, doc["apiUrl"].(string), cred, map[string]any{
+	// 2. 代理只认 base + path：与实现走同一条归一化，避免 spike 自己照上游 hostname 拨号。
+	api := toTemplateOn(base, doc["apiUrl"])
+	upload := toTemplateOn(base, doc["uploadUrl"])
+	download := toTemplateOn(base, doc["downloadUrl"])
+	if api == "" || upload == "" || download == "" {
+		t.Fatalf("session 的端点模板无法归一化到 base：api=%q upload=%q download=%q", api, upload, download)
+	}
+	t.Logf("归一化后的端点：api=%s", api)
+
+	// 3. 最小 JMAP 调用：Mailbox/query + Email/query，确认方法名与错误形状与规范一致。
+	resp := jmapCall(t, hc, api, cred, map[string]any{
 		"using": []string{"urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"},
 		"methodCalls": []any{
 			[]any{"Mailbox/query", map[string]any{"accountId": accountID, "limit": 5}, "a"},
@@ -59,7 +69,7 @@ func TestSpikeAgainstRealStalwart(t *testing.T) {
 
 	// 3. 数据面绝不能碰到管理面对象（这条走真实 ParseRequest 逻辑，由上面的信封代理保证）。
 	//    这里直接问上游：用同一把凭据发 x:Domain/query，观察它是否要求更高的权限级别。
-	xResp, xErr := tryCall(t, hc, doc["apiUrl"].(string), cred, map[string]any{
+	xResp, xErr := tryCall(t, hc, api, cred, map[string]any{
 		"using": []string{"urn:ietf:params:jmap:core", managementURN},
 		"methodCalls": []any{
 			[]any{"x:Domain/query", map[string]any{"accountId": accountID}, "a"},
@@ -73,12 +83,12 @@ func TestSpikeAgainstRealStalwart(t *testing.T) {
 
 	// 4. blob 往返：上传 1MB 再下载，确认 uploadUrl/downloadUrl 模板展开可用。
 	blob := strings.Repeat("a", 1<<20)
-	upURL := Expand(strings.ReplaceAll(doc["uploadUrl"].(string), "{accountId}", accountID), nil)
+	upURL := Expand(strings.ReplaceAll(upload, "{accountId}", accountID), nil)
 	req, err := http.NewRequest(http.MethodPost, upURL, strings.NewReader(blob))
 	if err != nil {
 		t.Fatalf("构造上传请求失败: %v", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+cred)
+	req.Header.Set("Authorization", basicHeader(cred))
 	req.Header.Set("Content-Type", "text/plain")
 	res, err := hc.Do(req)
 	if err != nil {
@@ -98,11 +108,11 @@ func TestSpikeAgainstRealStalwart(t *testing.T) {
 	}
 	t.Logf("blob 上传成功 blobId=%s size=%d", uploaded.BlobID, uploaded.Size)
 
-	dlURL := Expand(doc["downloadUrl"].(string), map[string]string{
+	dlURL := Expand(download, map[string]string{
 		"accountId": accountID, "blobId": uploaded.BlobID, "type": "text/plain", "name": "spike.txt",
 	})
 	dreq, _ := http.NewRequest(http.MethodGet, dlURL, nil)
-	dreq.Header.Set("Authorization", "Bearer "+cred)
+	dreq.Header.Set("Authorization", basicHeader(cred))
 	dres, err := hc.Do(dreq)
 	if err != nil {
 		t.Fatalf("下载失败（downloadUrl 模板 %q 展开后不可用）: %v", doc["downloadUrl"], err)
@@ -114,17 +124,14 @@ func TestSpikeAgainstRealStalwart(t *testing.T) {
 	}
 	t.Log("blob 往返一致")
 
-	// 5. 明确没验过、需要人工确认的项（跑到这里就打出来，别假装知道）。
+	// 4) 剩下的必须由人在目标网络里验的项（其余都在本地 0.16.26 上实测过了）。
 	for _, item := range []string{
-		"EmailSubmission 所需的权限级别（用邮箱凭据能否提交）",
-		"App Password 能否用于 ManageSieve(4190)",
-		"Stalwart 有无内置反病毒钩子",
-		"出站 25 端口真实可达性与 IP 段信誉",
-		"SCIM /scim/v2/Users 是否默认开启（要另配 NEXADMIN_MAIL_ADMIN_KEY 才能试）",
-		"SCIM 的 filter `userName eq` 与 PATCH active 语义、userName 大小写规则",
+		"出站 25 端口真实可达性与 IP 段信誉（只有部署方能测）",
 	} {
 		t.Logf("仍未确认：%s", item)
 	}
+	t.Log("已实测：管理面走 /jmap/ 且 x: 形状、数据面只认 Basic、EmailSubmission 可用、" +
+		"ManageSieve 只广播 OAUTHBEARER/XOAUTH2（邮箱口令登不进去）、社区版无反病毒集成、SCIM 是企业版专属")
 }
 
 func fetchSession(t *testing.T, hc *http.Client, base, cred string) map[string]any {
@@ -133,7 +140,7 @@ func fetchSession(t *testing.T, hc *http.Client, base, cred string) map[string]a
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+cred)
+	req.Header.Set("Authorization", basicHeader(cred))
 	req.Header.Set("Accept", "application/json")
 	res, err := hc.Do(req)
 	if err != nil {
@@ -157,7 +164,7 @@ func jmapCall(t *testing.T, hc *http.Client, api, cred string, payload map[strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+cred)
+	req.Header.Set("Authorization", basicHeader(cred))
 	req.Header.Set("Content-Type", "application/json")
 	res, err := hc.Do(req)
 	if err != nil {
@@ -178,7 +185,7 @@ func tryCall(t *testing.T, hc *http.Client, api, cred string, payload map[string
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+cred)
+	req.Header.Set("Authorization", basicHeader(cred))
 	req.Header.Set("Content-Type", "application/json")
 	res, err := hc.Do(req)
 	if err != nil {

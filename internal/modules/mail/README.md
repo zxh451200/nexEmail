@@ -11,16 +11,41 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
     Stalwart v0.16.x         JMAP / IMAP / SMTP / CalDAV / CardDAV / 存储
 ```
 
-- 浏览器**不持有任何 Stalwart 凭据**。`GET /mail/session` 返回的是代理改写过的 session：`apiUrl/uploadUrl/downloadUrl` 指向本系统路径，`eventSourceUrl`/`webSocketUrl`/`authenticationUrl` 一律摘除。
-- Stalwart 私有管理对象（方法名 `x:` 前缀、能力 `urn:stalwart:jmap`）**不能从数据面到达**，代理直接 403；管理面调用集中在 `internal/mail/stalwart/`（Stalwart 0.x schema 的唯一接触点，升级只改这里）。
+- 浏览器**不持有任何 Stalwart 凭据**。`GET /mail/session` 返回的是代理改写过的 session：`apiUrl/uploadUrl/downloadUrl` 指向本系统路径，`eventSourceUrl`/`webSocketUrl`/`authenticationUrl` 一律摘除（一期不做推送）。
+- **数据面（webmail 用的 JMAP session/api/upload/download）只接受 Basic**：实测 `Bearer <邮箱口令>` 返回 401（0.16.26），所以代理向 `POST {base}/jmap/` 注入的是 Basic 头，凭据就是该邮箱自己那把口令（见「双轨凭据」）。session 里三个模板在真机上的形状：`apiUrl` = `/jmap/`、`uploadUrl` = `/jmap/upload/{accountId}/`、`downloadUrl` = `/jmap/download/{accountId}/{blobId}/{name}?accept={type}`，`eventSourceUrl` 存在但被代理摘除。
+- Stalwart 私有管理对象（方法名 `x:` 前缀、能力 `urn:stalwart:jmap`）**不能从数据面到达**，代理直接 403。实测（0.16.26）普通用户拿不到 `urn:stalwart:jmap` 能力，也就是说上游自己就不把管理面暴露给数据面——代理的 403 因此不是「多此一举的防御」，而是与上游一致的**纵深防御**：两边都拒绝，任何一侧回归成放行也不会立刻变成提权路径。管理面调用集中在 `internal/mail/stalwart/`（Stalwart 0.x schema 的唯一接触点，升级只改这里）。
 - 转发目标主机必须等于配置的 base，跨主机重定向一律拒绝。
+- 管理面入口是 `POST {base}/jmap/`；`{base}/api` 实测一律 404（旧文档里写的 `/api` 是错的）。
 
 ## 环境变量
 
 | 变量 | 必需 | 说明 |
 |---|---|---|
 | `NEXADMIN_MAIL_URL` | 是 | Stalwart 基址，例如 `https://mail.intranet`。没配时代理返回 503，不会静默连到别处 |
-| `NEXADMIN_MAIL_ADMIN_KEY` | 开通流程需要 | Stalwart 管理用 API key。**只用于域/账号/App Password 的开通**，绝不进入 webmail 请求路径，不会被任何接口返回，也不会写进日志 |
+| `NEXADMIN_MAIL_ADMIN_USER` | 社区版走这条 | 管理面 Basic 用户名（管理员邮箱，如 `admin@corp.example`） |
+| `NEXADMIN_MAIL_ADMIN_PASSWORD` | 社区版走这条 | 管理面 Basic 口令。**实测唯一可用的管理面凭据**：`x:ApiKey` 对象存在但 create 一律 notFound，自助创建 API key 这条路做不到，所以社区版只能用「管理员邮箱 + 口令」 |
+| `NEXADMIN_MAIL_ADMIN_KEY` | 可选 | 管理面 API key（Bearer）。留着是给企业版或上游能创建 key 的场景；**只用于域/账号的开通**，绝不进入 webmail 请求路径，不会被任何接口返回，也不会写进日志 |
+
+`NEXADMIN_MAIL_URL` 缺、或（`ADMIN_KEY` 与 `ADMIN_USER`+`ADMIN_PASSWORD`）两组管理凭据都没配时，邮箱能力整体报未配置。三种管理凭据都只出现在管理面请求头里：不返回给前端、不进日志（`internal/mail/stalwart` 的日志只记方法名与状态码）。
+
+## 上游实测事实（本地 Stalwart 0.16.26 社区版，2026-10-17，Windows 单机 + RocksDB）
+
+逐条 create/get/update 回读得到，代码里 `internal/mail/stalwart/admin.go` 结尾有同一份记录。改集成层时以这张表为准，不要按 Stalwart 文档的「应该有」写。
+
+| 项 | 实测结论 |
+|---|---|
+| 管理面入口 | `POST {base}/jmap/`；`{base}/api` 一律 404 |
+| 管理面鉴权 | Basic（管理员邮箱+口令）可用；API key 无法自助创建（`x:ApiKey` create 一律 notFound） |
+| 数据面鉴权 | 只接受 Basic，`Bearer <邮箱口令>` 返回 401 |
+| 建账号 | `{"@type":"User","name":"<本地部分>","domainId":"<域 id>","credentials":{"0":{"@type":"Password","secret":<口令>}}}`；`email` 不是属性，`emailAddress` 由服务端派生且不可写，`domainId` 在 create 与 update **都必填** |
+| 账号 id | 普通账号的管理对象 id **就等于**它的 JMAP accountId |
+| 凭据条数 | **每账号只允许一把 Password**（第二条报 `Only one password credential is allowed.`）；`credentials` 是整 map 替换；置空后登录立刻 401 而邮箱保留 —— 这就是「停用不删号」的实现点 |
+| 应用专用口令 | **社区版做不到**：`x:AppPassword` 的 create 四种字段组合全部 notFound。第三方客户端只能用邮箱口令本身 |
+| 账号配额 | **设不了**：`quota` 报 Invalid property，`quotas` 的 map 键一律 Invalid key，`x:Quota` unknownMethod |
+| SCIM | `/scim/v2/Users` 返回 403 `SCIM provisioning is only available in the Enterprise edition`，域对象上还有 `allowScimProvisioning:false` |
+| 口令过期 | `credentials.0.expiresAt`（RFC3339）实测可写并会回读；写成 `expires` 会被拒（`Invalid property credentials/expires`）。当前版本还没把它接进 `SetCredential`，所以后台**显式拒绝** `expireDays>0`，不静默丢弃 |
+| DKIM | 建域时 Stalwart **自动生成** DKIM 密钥，selector 模板 `v{version}-{algorithm}-{date-%Y%m%d}`，日志里可见 `dkim.signature-created`。**但体检页拿不到它**：`dnscheck` 是按「邮箱域名」行里人工填写的 `dkim_selector` 去查 TXT 记录的，上游不会把生成的 selector 传回来。所以换密钥后要人工把新 selector 抄进行里，否则体检一直报缺 DKIM |
+| 管理面隔离 | 普通用户拿不到 `urn:stalwart:jmap` 能力，管理面对数据面不可达 |
 
 运行期可调项走「参数管理」（表 `sys_config`，改完即生效，无需重启）：
 
@@ -30,16 +55,18 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 | `mail.blocked_extensions` | `exe,scr,js,vbs,jar,bat,cmd,com,lnk,iso,img,msi` | 危险扩展名黑名单，命中即拒，不外送 |
 | `mail.request_timeout_sec` | 30 | 代理到 Stalwart 的超时 |
 
-## 目录同步（SCIM v2）
+## 目录同步（走管理面对象，不再走 SCIM）
 
-NexAdmin 的用户状态变化会通过 Stalwart 的 SCIM v2 端点（`/scim/v2/Users`）同步到邮件服务器。
-**这一条按 Stalwart 0.16 文档实现，端点是否默认开启、`userName eq` 过滤与 PATCH `active` 的确切语义尚未在真实实例上证实**（见文末联调闸门）；未配置管理密钥时整条链路静默跳过，所以把它当可选能力，不要当已验证的前提。规则是：
+**SCIM 实测是企业版专属**：本地 0.16.26 社区版上 `GET /scim/v2/Users` 就返回 403 `SCIM provisioning is only available in the Enterprise edition`（写操作根本没机会走到），域对象上还带 `allowScimProvisioning:false`。所以目录同步**不能**依赖 SCIM，现在改成直接操作管理面对象（`x:Account` 的 `credentials`）：
 
+- **停用 = 清空 `credentials` 整 map**（实测置空后 Basic 立刻 401，邮箱与邮件保留）；**启用 = 把本地加密保管的那把口令写回**（`secret` 列，主密钥 `NEXADMIN_SECRET_KEY`）。这两步都是幂等的整 map 替换，可反复重放。
+- **代价必须讲清楚**：社区版每账号只有一把口令，webmail 与第三方客户端共用它，所以**停用一个用户的邮箱会同时让他在 Outlook/手机邮件 App 上的登录失败**，启用后又要重新填回新口令。这是社区版的限制，不是 bug，也不是配置漏项。
+- 账号从未开通（本地没有 `mailaccount` 行 / 没有凭据密文）时静默跳过，但**跳过要留痕**，否则排查时看不到「到底有没有轮到它」。
 - **只处理已经有 `mailaccount` 行的用户**。新建 NexAdmin 用户不等于新建邮箱——否则每个机器人/只读账号都会凭空长出一个邮箱。
-- 用户被更新 → 以**本地 `status` 为准**推送 `active`，幂等，可反复重放。
 - 用户被删除 → 本地行与 Stalwart 账号一起**停用，不删号**。删 principal 会连带销毁邮箱里的邮件，那必须是人的决定。
-- 推送失败落 `mail_sync_log(kind="scim")`，由 ticker 补偿器重试到成功或达到上限（`attempts` 到顶后不再被扫描）。补偿走「条件更新抢占」，多实例同时到点也只有一个会处理同一条记录——这条语义内存假件证明不了，已在真库上跑过（见「真库闸门」）。
+- 推送失败落 `mail_sync_log`（目录同步那一类是 `kind="principal"`，早期叫 `scim`，随 SCIM 一起改名了），由 ticker 补偿器重试到成功或达到上限（`attempts` 到顶后不再被扫描）。补偿走「条件更新抢占」，多实例同时到点也只有一个会处理同一条记录——这条语义内存假件证明不了，已在真库上跑过（见「真库闸门」）。
 - 事件总线队列满即丢，所以同步只是加速器；正确性靠「以本地状态为准 + 日志补偿」。
+- 未配置管理面凭据时整条链路静默跳过，把它当可选能力，不要当已验证的前提。
 
 ## 权限码
 
@@ -51,10 +78,16 @@ NexAdmin 的用户状态变化会通过 Stalwart 的 SCIM v2 端点（`/scim/v2/
 ## 双轨凭据与审计边界（必须让使用方知道）
 
 - **webmail 路径**：受 NexAdmin 的 RBAC、限流（`mail-proxy` 按用户 240 次/分钟）与操作日志管辖。
-- **第三方邮件客户端**（Outlook、手机邮件 App）：走 IMAP/SMTP + App Password **直连 Stalwart，天然绕过 NexAdmin 的会话与审计**。这是「双轨」决策的固有代价，不是配置漏项。补偿手段：口令只授予邮箱协议、与后台登录口令不同；每条可单独吊销；列表记录创建时间与最近使用时间。
+- **第三方邮件客户端**（Outlook、手机邮件 App）：走 IMAP/SMTP/POP 直连 Stalwart，**天然绕过 NexAdmin 的会话与审计**。这是「双轨」决策的固有代价，不是配置漏项。
+- **社区版没有「应用专用口令」这一层**：`x:AppPassword` 的 create 四种字段组合全部 notFound，而且每个账号只允许一把 Password 凭据。所以现实是——**webmail 与第三方客户端共用同一把邮箱口令**，做不到「为某台设备单独签发」「单独吊销某一条」；能做的只有**轮换**（写回一把新口令）与**停用**（清空凭据）。
+- 由此推出一条必须写进界面与运维手册的后果：**轮换口令会让所有客户端与 webmail 的既有会话全部失效**，每台设备都要重新填新口令；停用同理（而且停用会连带把第三方客户端一起挡住）。
+- **一次性明文口令的纪律不变**：明文只在签发那一刻出现在那一个响应里，不外泄、不进日志、不落 localStorage、不进 URL；关窗即不可再取。凭据落库使用 `core/secret` 加密（主密钥 `NEXADMIN_SECRET_KEY` 或 `data/secret.key`）；轮换或停用后 webmail 下一次调用即失效。
+- `POST /mailaccounts/:id/passwords`（写回并回显一次性明文）**故意不挂操作日志中间件**：`modules/log` 会把响应体原样存进操作日志，而这条响应含明文。留痕改由 `mail_sync_log`（只记 id，不记口令）。
 - **二因子只能落在 Stalwart 侧（TOTP）**。NexAdmin 框架当前**没有** MFA/TOTP 实现，不要假设后台这一侧能挡。
-- `POST /mailaccounts/:id/passwords`（签发口令）**故意不挂操作日志中间件**：`modules/log` 会把响应体原样存进操作日志，而这条响应含一次性明文口令。签发轨迹改由 `mail_sync_log`（kind=`app_password`，只记 id）留痕。
-- 凭据落库使用 `core/secret` 加密（主密钥 `NEXADMIN_SECRET_KEY` 或 `data/secret.key`）；轮换或吊销后 webmail 下一次调用即失效。
+
+## 配额（只是本地台账）
+
+`mailaccount.quota_mb`（列 `quota_mb`，界面「配额 (MB)」）**不会向上游下发**：0.16.26 的管理面里 `quota` 报 Invalid property、`quotas` 的 map 键一律 Invalid key、`x:Quota` unknownMethod，三条路都堵死。所以这个字段现在的语义是「本地登记 + 展示」，写它不改变 Stalwart 的实际容量限制。按域配容量这条路**本仓库没有实测过**（实测表只覆盖账号级字段），要落地得先在真实实例上确认域级设置项，别照这句话直接配生产。上游能设账号级配额之后要做的：把 `quota_mb` 从「只记账」升级成「下发 + 回读校验」，并在同步里带上它。
 
 ## 一期显式不做
 
@@ -82,13 +115,14 @@ services:
       - ./etc:/opt/stalwart/etc
 ```
 
-起来后在它的 WebAdmin 里：设主机名与端口 → 建域 → 建一个管理员 API key → 建一个测试账号并签发 App Password。然后把下面三个值配好，跑「联调闸门」：
+起来后在它的 WebAdmin 里：设主机名与端口 → 建域（**DKIM 密钥由 Stalwart 自动生成**，selector 形如 `v{version}-{algorithm}-{date-%Y%m%d}`，日志有 `dkim.signature-created`；把这个 selector 从 Stalwart 侧抄到后台「邮箱域名」行的 `dkim_selector` 字段，体检页只会按它去查，自己猜不出来）→ 建一个测试账号（创建时直接带一把 Password 凭据）→ 记下**管理员邮箱与口令**。社区版**建不出管理员 API key**（`x:ApiKey` create 一律 notFound），所以下面按 Basic 配。然后把下面几个值配好，跑「联调闸门」：
 
 | 变量 | 取值 |
 | --- | --- |
 | `NEXADMIN_MAIL_URL` | Stalwart 基址，例 `https://mail.intranet` |
-| `NEXADMIN_MAIL_ADMIN_KEY` | 上一步的管理 API key（只给开通流程用） |
-| `NEXADMIN_MAIL_SPIKE_ACCOUNT` / `NEXADMIN_MAIL_SPIKE_CRED` | 测试账号的 JMAP accountId 与其 App Password（只用于 spike） |
+| `NEXADMIN_MAIL_ADMIN_USER` / `NEXADMIN_MAIL_ADMIN_PASSWORD` | 管理员邮箱与口令（管理面 Basic，只给开通流程用） |
+| `NEXADMIN_MAIL_ADMIN_KEY` | 留空即可；只有上游能给出 API key（企业版）时才用 |
+| `NEXADMIN_MAIL_SPIKE_ACCOUNT` / `NEXADMIN_MAIL_SPIKE_CRED` | 测试账号的 JMAP accountId（实测 = 它的管理对象 id）与**它自己的邮箱口令**（社区版没有 App Password，数据面又只吃 Basic） |
 
 直发 25 的硬前提（缺一项就会被大量退信，且不是代码能解决的）：出口 IP 的 **PTR** 指向发信主机名、域有 **MX**、**SPF**、**DKIM**（用后台「域名体检」页看 selector 与应填值）、**DMARC**；建议再加 **MTA-STS** 与 **TLSRPT**。新 IP 需要按量爬坡，别一上来群发。
 
@@ -96,12 +130,19 @@ services:
 
 ```
 NEXADMIN_MAIL_URL=... \
-NEXADMIN_MAIL_SPIKE_ACCOUNT=... \
-NEXADMIN_MAIL_SPIKE_CRED=... \
+NEXADMIN_MAIL_ADMIN_USER=... NEXADMIN_MAIL_ADMIN_PASSWORD=... \
+NEXADMIN_MAIL_SPIKE_ACCOUNT=... NEXADMIN_MAIL_SPIKE_CRED=... \
 go test ./internal/mail/jmap/ -run TestSpike -v
 ```
 
-仍未经真机证实（spike 会把它们打印出来）：`EmailSubmission` 所需权限级别；App Password 能否用于 ManageSieve(4190)；Stalwart 有无反病毒钩子；出站 25 端口可达性与 IP 段信誉；`x:` 管理对象在 0.16.26 的确切字段形状；SCIM 端点是否默认开启及其 `filter`/PATCH 语义。
+**已经在本地 0.16.26 实例上实测过**（管理面 + 数据面两侧的形状，逐条 create/get/update 回读）：管理面入口是 `/jmap/`、管理面走 Basic、账号/凭据/别名的字段形状与整 map 替换语义、账号 id == accountId、数据面只吃 Basic、session 的三个 URL 模板、SCIM 企业版专属、账号配额设不了、应用专用口令做不到、建域自动出 DKIM。**webmail 的发信链路也整条跑通**：普通邮箱凭据下 `Identity/get` → `Email/set` 建草稿 → `EmailSubmission/set`（`{identityId, emailId:"#id"}` + `onSuccessDestroyEmail`，注意 **EmailSubmission 没有 `thread` 属性**，传了报 `invalidProperties`）→ 日志 `queue.authenticated-message-queued` → `delivery.completed code=250`。这些结论都在上面「上游实测事实」表里，**不要再当未验证前提写进代码或文档**。
+
+**仍未在真机上证实**的只剩一条：**出站 25 端口可达性与 IP 段信誉**（要真实外发，本地单机测不出来，只有部署方能在目标网络验）。
+
+顺带把三条原来挂着的疑问实测掉了：
+- ManageSieve(4190) 只广播 `SASL "OAUTHBEARER XOAUTH2"`，**没有 PLAIN/LOGIN**，所以邮箱口令登不进去 → 「一期不做 Sieve 编辑器」有了硬理由；
+- 二进制里没有 ClamAV 客户端痕迹（`clamav`/`INSTREAM`/`zINSTREAM` 全部 0 次命中，唯一的 `antivirus` 字符串在垃圾邮件词表里）→ **社区版没有反病毒集成**，要 AV 只能挂在上游 MTA 之前；
+- `EmailSubmission` 用普通邮箱凭据即可创建（见上）。
 
 ## 真库闸门（迁移语法、补偿抢占、别名行锁）
 

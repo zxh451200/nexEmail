@@ -77,7 +77,7 @@ func (s *Service) AddAlias(ctx context.Context, accountID idgen.ID, raw string) 
 		if err != nil {
 			return err
 		}
-		if m.StalwartPrincipalID == "" {
+		if m.StalwartAccountID == "" {
 			return badReq("账号尚未开通，无法添加别名")
 		}
 		if alias == strings.ToLower(m.Email) {
@@ -166,7 +166,7 @@ func (s *Service) ReconcileAliases(ctx context.Context, accountID idgen.ID) erro
 	if err != nil {
 		return err
 	}
-	if m.StalwartPrincipalID == "" {
+	if m.StalwartAccountID == "" {
 		return badReq("账号尚未开通，无法同步别名")
 	}
 	rows, err := s.aliasRows(ctx, m.ID)
@@ -234,11 +234,23 @@ func lockAccount(tx *gorm.DB, accountID idgen.ID) (*Mailaccount, error) {
 }
 
 // pushAliases 全量覆盖上游别名列表；未配置管理面时明确失败，不静默只改本地。
+//
+// 实测（0.16.26）决定了这里的转换：上游要的是**本地部分**（给完整地址报 "Invalid email local part"），
+// 每条还要自带 domainId；并且是整表替换，所以传进来的必须是期望的完整列表。
 func (s *Service) pushAliases(ctx context.Context, m *Mailaccount, list []string) error {
 	if s.gw == nil {
 		return response.Unavailable("error.unavailable").WithMsg(NotConfiguredMsg)
 	}
-	if err := s.gw.SetAliases(ctx, m.StalwartPrincipalID, list); err != nil {
+	if m.StalwartDomainID == "" || m.StalwartAccountID == "" {
+		return badReq("账号尚未开通，无法同步别名")
+	}
+	locals := make([]string, 0, len(list))
+	for _, a := range list {
+		if i := strings.Index(a, "@"); i > 0 {
+			locals = append(locals, a[:i])
+		}
+	}
+	if err := s.gw.SetAliases(ctx, m.StalwartDomainID, m.StalwartAccountID, locals); err != nil {
 		return response.Unavailable("error.unavailable").Wrap(err)
 	}
 	return nil

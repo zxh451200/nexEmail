@@ -74,20 +74,25 @@ func TestAliasPushFailurePropagates(t *testing.T) {
 	}
 }
 
-// gwWithAliases 记录每次推送的全量列表，便于断言「整数组替换」语义没有被写成增量。
+// gwWithAliases 记录每次推送的全量列表，便于断言「整表替换」语义没有被写成增量。
 type gwWithAliases struct {
 	fakeGW
-	pushed [][]string
-	err    error
+	pushed   [][]string
+	domains  []string
+	accounts []string
+	err      error
 }
 
-func (g *gwWithAliases) SetAliases(_ context.Context, _ string, list []string) error {
-	g.pushed = append(g.pushed, append([]string(nil), list...))
+func (g *gwWithAliases) SetAliases(_ context.Context, domainID, accountID string, locals []string) error {
+	g.domains = append(g.domains, domainID)
+	g.accounts = append(g.accounts, accountID)
+	g.pushed = append(g.pushed, append([]string(nil), locals...))
 	return g.err
 }
 
+// pushErr 按实测形状推一次：domainId 与 accountId 都在参数里，列表是**本地部分**的全量。
 func (g *gwWithAliases) pushErr() error {
-	return g.SetAliases(context.Background(), "principal-1", []string{"ops@example.com"})
+	return g.SetAliases(context.Background(), "dom-1", "acct-1", []string{"ops"})
 }
 
 // 长度闸必须钉在列宽上：alias 列是 VARCHAR(255)，而校验曾经放到 320。
@@ -149,18 +154,26 @@ func aliasLedgerRows() *sqlmock.Rows {
 }
 
 // 上游失败时的完整顺序：BEGIN → 锁账号行 → 查重 → 读台账 → 推送失败 → 写待补偿日志 → ROLLBACK。
-// 断言的是「先推后写」与「不留静默孤儿」两条契约（假件不执行 SQL，FOR UPDATE 的真实语义由
-// NEXADMIN_VERIFY_* 闸门在真库上覆盖）。
+// 断言的是「先推上游、成功才改本地」与「不留静默孤儿」两条契约
+// （假件不执行 SQL，FOR UPDATE 的真实语义由 NEXADMIN_VERIFY_* 闸门在真库上覆盖）。
 func TestAddAliasUpstreamFailureRollsBackAndRecords(t *testing.T) {
 	want := errors.New("上游 503")
 	gw := &fakeGW{err: want}
 	s, mock, ctx := newProvisionSvc(t, gw)
 
+	// 台账里已经有一个别名：这次推送必须是**全量**（a + 新增的 ops），
+	// 只推增量在上游的整表替换语义下等于删掉其余别名。
+	existing := sqlmock.NewRows([]string{"id", "account_id", "alias"}).
+		AddRow(int64(11), int64(5001), "a@corp.example")
+
 	mock.ExpectBegin()
 	mock.ExpectQuery(`FOR UPDATE`).WillReturnRows(accountRows(testUserID, "enabled"))
 	mock.ExpectQuery(`count\(`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
-	mock.ExpectQuery("mail_alias").WillReturnRows(aliasLedgerRows())
-	mock.ExpectExec("mail_sync_log").WillReturnResult(sqlmock.NewResult(9001, 1))
+	mock.ExpectQuery("mail_alias").WillReturnRows(existing)
+	var log argList
+	mock.ExpectExec("mail_sync_log").
+		WithArgs(captureAll(&log, 9)...).
+		WillReturnResult(sqlmock.NewResult(9001, 1))
 	mock.ExpectRollback()
 
 	view, err := s.AddAlias(ctx, idgen.ID(5001), "Ops@corp.example")
@@ -176,9 +189,48 @@ func TestAddAliasUpstreamFailureRollsBackAndRecords(t *testing.T) {
 	if len(gw.aliasLists) != 1 {
 		t.Fatalf("aliasLists = %v，期望恰好推送一次", gw.aliasLists)
 	}
+	if got := strings.Join(gw.aliasLists[0], ","); got != "a,ops" {
+		t.Fatalf("推送的必须是全量**本地部分**列表，实际 %q（上游给完整地址会报 Invalid email local part）", got)
+	}
+	for _, l := range gw.aliasLists[0] {
+		if strings.Contains(l, "@") {
+			t.Fatalf("别名条目混进了域名: %q", l)
+		}
+	}
+	// 实测每条别名都要自带 domainId，且要指明推到哪个账号上。
+	if len(gw.aliasDoms) != 1 || gw.aliasDoms[0] != "dom-1" {
+		t.Fatalf("SetAliases 必须带上台账里的 domainId，实际 %v", gw.aliasDoms)
+	}
+	if len(gw.aliasAccts) != 1 || gw.aliasAccts[0] != stAccount {
+		t.Fatalf("SetAliases 必须带上 accountId，实际 %v", gw.aliasAccts)
+	}
+	// 失败要留 kind=alias 的待补偿记录（补偿单位是「按账号重推全量」）。
+	if !log.has(SyncKindAlias) {
+		t.Fatalf("同步日志 kind 应为 %q，实际参数: %s", SyncKindAlias, log.joined())
+	}
+	if !log.has("alias:5001") {
+		t.Fatalf("同步日志 target 应为 alias:<账号ID>，实际: %s", log.joined())
+	}
 }
 
-// 补偿动作就是把本地台账原样重推一次（整数组替换语义，一次覆盖两种漂移方向）。
+// 账号没有 domainId（台账半成品）时必须拒绝推送：
+// 实测上游在 update 与每条别名上都要求 domainId，缺了就是 validationFailed，
+// 静默只改本地会留下一个台账里有、上游没有的收信地址。
+func TestPushAliasesRefusesWithoutDomainID(t *testing.T) {
+	gw := &fakeGW{}
+	s, mock, ctx := newProvisionSvc(t, gw)
+	mock.ExpectQuery("mailaccount").WillReturnRows(unprovisionedDomainRows())
+
+	if err := s.ReconcileAliases(ctx, idgen.ID(5001)); err == nil {
+		t.Fatal("缺 domainId 的账号同步别名必须失败")
+	}
+	if len(gw.aliasLists) != 0 {
+		t.Fatalf("前置校验没过却推了上游: %v", gw.aliasLists)
+	}
+}
+
+// 补偿动作就是把本地台账**原样全量**重推一次（整表替换语义，一次覆盖两种漂移方向），
+// 且推的是本地部分而不是完整地址。
 func TestReconcileAliasesPushesLocalLedger(t *testing.T) {
 	gw := &fakeGW{}
 	s, mock, ctx := newProvisionSvc(t, gw)
@@ -191,11 +243,86 @@ func TestReconcileAliasesPushesLocalLedger(t *testing.T) {
 	if err := s.ReconcileAliases(ctx, idgen.ID(5001)); err != nil {
 		t.Fatal(err)
 	}
-	if len(gw.aliasLists) != 1 || strings.Join(gw.aliasLists[0], ",") != "a@corp.example,b@corp.example" {
-		t.Fatalf("aliasLists = %v，期望重推本地全量列表", gw.aliasLists)
+	if len(gw.aliasLists) != 1 || strings.Join(gw.aliasLists[0], ",") != "a,b" {
+		t.Fatalf("aliasLists = %v，期望按台账顺序重推全量本地部分", gw.aliasLists)
+	}
+	if gw.aliasDoms[0] != "dom-1" || gw.aliasAccts[0] != stAccount {
+		t.Fatalf("重推也要定位到 domainId+accountId: %v / %v", gw.aliasDoms, gw.aliasAccts)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("SQL 顺序不符: %v", err)
+	}
+}
+
+// 台账空了也要推一次空列表：整表替换语义下「不推」等于把别名永远留在上游。
+func TestReconcileAliasesEmptiesUpstream(t *testing.T) {
+	gw := &fakeGW{}
+	s, mock, ctx := newProvisionSvc(t, gw)
+	mock.ExpectQuery("mailaccount").WillReturnRows(accountRows(testUserID, "enabled"))
+	mock.ExpectQuery("mail_alias").WillReturnRows(aliasLedgerRows())
+
+	if err := s.ReconcileAliases(ctx, idgen.ID(5001)); err != nil {
+		t.Fatal(err)
+	}
+	if len(gw.aliasLists) != 1 || len(gw.aliasLists[0]) != 0 {
+		t.Fatalf("期望推送一次空列表，实际 %v", gw.aliasLists)
+	}
+}
+
+// 删除别名同样要「先推剩余全量，成功才删本地行」。
+func TestDeleteAliasPushesRemainingThenDeletes(t *testing.T) {
+	gw := &fakeGW{}
+	s, mock, ctx := newProvisionSvc(t, gw)
+	rows := sqlmock.NewRows([]string{"id", "account_id", "alias"}).
+		AddRow(int64(21), int64(5001), "keep@corp.example").
+		AddRow(int64(22), int64(5001), "gone@corp.example")
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`FOR UPDATE`).WillReturnRows(accountRows(testUserID, "enabled"))
+	// 先按 id 取要删的那一行（WHERE id = ? AND account_id = ?），再读全量台账算剩余列表
+	// （WHERE account_id = ? ORDER BY id ASC）：两条不同的 SQL，顺序也是契约的一部分。
+	mock.ExpectQuery(`WHERE id = \? AND account_id = \?`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "account_id", "alias"}).AddRow(int64(22), int64(5001), "gone@corp.example"))
+	mock.ExpectQuery(`mail_alias.*ORDER BY id ASC`).WillReturnRows(rows)
+	mock.ExpectExec("DELETE FROM `mail_alias`").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	if err := s.DeleteAlias(ctx, idgen.ID(5001), idgen.ID(22)); err != nil {
+		t.Fatalf("删除别名应当成功: %v", err)
+	}
+	if len(gw.aliasLists) != 1 || strings.Join(gw.aliasLists[0], ",") != "keep" {
+		t.Fatalf("剩余全量列表推错了: %v", gw.aliasLists)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("SQL 顺序不符: %v", err)
+	}
+}
+
+// 上游失败时删除路径也不许动本地行。
+func TestDeleteAliasUpstreamFailureKeepsRow(t *testing.T) {
+	want := errors.New("上游 503")
+	gw := &fakeGW{err: want}
+	s, mock, ctx := newProvisionSvc(t, gw)
+	rows := sqlmock.NewRows([]string{"id", "account_id", "alias"}).
+		AddRow(int64(22), int64(5001), "gone@corp.example")
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`FOR UPDATE`).WillReturnRows(accountRows(testUserID, "enabled"))
+	mock.ExpectQuery(`WHERE id = \? AND account_id = \?`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "account_id", "alias"}).AddRow(int64(22), int64(5001), "gone@corp.example"))
+	mock.ExpectQuery(`mail_alias.*ORDER BY id ASC`).WillReturnRows(rows)
+	var log argList
+	mock.ExpectExec("mail_sync_log").WithArgs(captureAll(&log, 9)...).WillReturnResult(sqlmock.NewResult(9002, 1))
+	mock.ExpectRollback()
+
+	if err := s.DeleteAlias(ctx, idgen.ID(5001), idgen.ID(22)); !errors.Is(err, want) {
+		t.Fatalf("应带出上游错误，得到 %v", err)
+	}
+	if len(gw.aliasLists) != 1 || strings.Join(gw.aliasLists[0], ",") != "" {
+		t.Fatalf("删掉最后一条要推空列表，实际 %v", gw.aliasLists)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("失败时不该提交事务: %v", err)
 	}
 }
 

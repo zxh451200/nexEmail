@@ -10,26 +10,32 @@ import (
 	"nexemail/core"
 	"nexemail/core/event"
 	"nexemail/core/response"
+	"nexemail/core/secret"
 	"nexemail/core/tenant"
-	"nexemail/internal/mail/scim"
 	"nexemail/pkg/idgen"
 )
 
-// 目录同步：NexAdmin 的用户状态变化 → Stalwart 侧对应邮箱的启用/停用。
+// 目录同步：NexAdmin 的用户状态变化 → Stalwart 侧对应邮箱能否登录。
 //
-// 两条刻意的决定：
+// 三条刻意的决定：
 //  1. 只处理**已经有 mailaccount 行**的用户。否则每个内部系统账号（机器人、临时工、只读审计员）
 //     都会凭空多出一个邮箱。
-//  2. 用户被删除时**停用而不是删号**。删 principal 会连带销毁邮箱里的邮件，这必须是人的决定；
-//     这里只把本地行与 Stalwart 账号一起停用，并留一条日志供人工复核。
+//  2. 用户被删除时**停用而不是删号**。删账号会连带销毁邮箱里的邮件，这必须是人的决定。
+//  3. 停用 = 清空凭据（实测：credentials 置空后 Basic 立刻 401，而账号、别名与邮件都还在）。
+//     社区版一个邮箱只有一把口令，所以启用就是把台账里那把口令原样写回——
+//     副作用是停用期间换过的口令会失效，这是上游限制，不是这里的实现选择。
 
-// isPrincipalMissing 判断上游说「目录里没这个账号」，这种情况不算失败。
-func isPrincipalMissing(err error) bool {
-	return errors.Is(err, scim.ErrNoPrincipal) || errors.Is(err, scim.ErrDisabled)
+// isNotProvisioned 判断这条同步动作没得推：行还没开通过（没有域/账号 id）。
+// 这不是失败，跳过就行。
+func isNotProvisioned(err error) bool {
+	return errors.Is(err, errNotProvisioned)
 }
 
-// SetPrincipalActive 把一个邮箱账号的**本地状态**推到 Stalwart 目录。
-// 账号从未开通（SCIM 里查不到）时静默跳过 —— 那不是错误，是「还没轮到它」。
+// errNotProvisioned 是「尚未开通，跳过」的哨兵。
+var errNotProvisioned = errors.New("mailaccount: 该邮箱尚未开通")
+
+// SetPrincipalActive 把一个邮箱账号的**本地状态**推到邮件服务（启用=写回口令，停用=清空凭据）。
+// 行还没开通（没有域/账号 id）时跳过而不是失败 —— 那不是错误，是「还没轮到它」。
 func (s *Service) SetPrincipalActive(ctx context.Context, accountID idgen.ID) error {
 	var m Mailaccount
 	q := s.db.WithContext(ctx).Where("id = ?", int64(accountID)).First(&m)
@@ -50,16 +56,14 @@ func (s *Service) SyncUserRows(ctx context.Context, userID int64) (pushed, skipp
 	}
 	for _, p := range planPrincipalPush(rows) {
 		if e := s.pushPrincipal(ctx, p.row, p.active); e != nil {
-			if isPrincipalMissing(e) {
+			if isNotProvisioned(e) {
 				skipped++
-				// 跳过必须留痕：真实例上若 SCIM 查不到该 userName，
-				// 会出现「本地已停用、邮箱还在收发」的空档，没有警告就没人发现。
 				s.log.Warn("mailaccount: 目录同步跳过该账号",
-					zap.Int64("accountId", int64(p.row.ID)), zap.String("email", p.row.Email), zap.Error(e))
+					zap.Int64("accountId", int64(p.row.ID)), zap.String("email", p.row.Email))
 				continue
 			}
 			// 失败要能自愈：落 sync 日志，由补偿 worker 重试。
-			s.recordSync(ctx, SyncKindScim, p.row.ID.String(), e)
+			s.recordSync(ctx, SyncKindPrincipal, p.row.ID.String(), e)
 			err = e
 			continue
 		}
@@ -105,14 +109,44 @@ func (s *Service) DisableUserAccounts(ctx context.Context, userID int64) (int, e
 	return int(updated.RowsAffected), err
 }
 
+// pushPrincipal 用管理面对象把本地状态推上去：
+// 启用 → 把台账里当前口令写回凭据（幂等，可反复重放）；停用 → 清空凭据，邮箱与邮件都保留。
 func (s *Service) pushPrincipal(ctx context.Context, m *Mailaccount, active bool) error {
-	if s.ps == nil || !s.ps.Ready() {
-		return scim.ErrDisabled
+	if s.cfg == nil || !s.cfg.Ready() {
+		// 这套部署根本没接邮件服务：目录同步整条静默跳过，
+		// 而不是每个用户事件都往补偿队列塞一条注定失败的台账。
+		return errNotProvisioned
 	}
-	if err := s.ps.SetActive(ctx, m.Email, active); err != nil {
+	if m.StalwartAccountID == "" || m.StalwartDomainID == "" {
+		return errNotProvisioned
+	}
+	gw, err := s.gateway()
+	if err != nil {
+		return err
+	}
+	if !active {
+		if err := gw.DisableLogin(ctx, m.StalwartDomainID, m.StalwartAccountID); err != nil {
+			s.log.Warn("mailaccount: 停用邮箱凭据失败",
+				zap.Int64("accountId", int64(m.ID)), zap.Error(err))
+			return upstreamErr(err)
+		}
+		s.log.Info("mailaccount: 邮箱已停用（登录关闭，邮件保留）", zap.Int64("accountId", int64(m.ID)))
+		return nil
+	}
+	if m.CredCipher == "" {
+		return errNotProvisioned
+	}
+	plain, err := secret.Decrypt(m.CredCipher)
+	if err != nil || plain == "" {
+		// 主密钥换过或台账坏了：宁可报错也不要向上游写一把空口令。日志里没有凭据。
+		s.log.Warn("mailaccount: 目录同步取不到当前口令", zap.Int64("accountId", int64(m.ID)), zap.Error(err))
+		return response.Unavailable("error.unavailable").WithMsg("无法取回该邮箱的当前口令，请重新开通或重置口令")
+	}
+	defer func() { plain = "" }()
+	if err := gw.SetCredential(ctx, m.StalwartDomainID, m.StalwartAccountID, plain); err != nil {
 		s.log.Warn("mailaccount: 目录同步失败",
 			zap.Int64("accountId", int64(m.ID)), zap.Bool("active", active), zap.Error(err))
-		return err
+		return upstreamErr(err)
 	}
 	s.log.Info("mailaccount: 目录状态已同步", zap.Int64("accountId", int64(m.ID)), zap.Bool("active", active))
 	return nil

@@ -114,6 +114,10 @@ export default function ClientSetupPage() {
       </FormSection>
 
       <FormSection title={t('mail.setup.password')} className={sectionCls}>
+        <div className="flex items-start gap-2 rounded-xl border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+          <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{t('mail.setup.singleCredentialNotice')}</span>
+        </div>
         <div className="flex flex-col gap-2 text-sm text-muted-foreground">
           <p>{t('mail.setup.passwordStep1')}</p>
           <p>{t('mail.setup.passwordStep2')}</p>
