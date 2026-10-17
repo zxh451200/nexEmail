@@ -260,7 +260,15 @@ export default function MailPage() {
     queryFn: () => getIdentities(accountId!),
     staleTime: 5 * 60_000,
   })
-  const identityId = identitiesQ.data?.[0]?.id ?? null
+  const identities = identitiesQ.data ?? []
+  const [pickedIdentityId, setPickedIdentityId] = useState<string | null>(null)
+  // 用户选过就用他选的，没选（或换了账号导致 id 失效）就退回第一个：
+  // 不做「effect 里 setState 同步 query 结果」那种容易来回抖的写法。
+  const chosenIdentityId = identities.some((i) => i.id === pickedIdentityId)
+    ? pickedIdentityId
+    : identities[0]?.id ?? null
+  const chosenIdentity = identities.find((i) => i.id === chosenIdentityId) ?? null
+  const identityId = chosenIdentityId
 
   const openRow = useMemo(() => (openEmailId ? rows.find((r) => r.allEmailIds.includes(openEmailId)) ?? null : null), [rows, openEmailId])
 
@@ -685,9 +693,11 @@ export default function MailPage() {
           onOpenChange={setComposerOpen}
           accountId={accountId}
           identityId={identityId}
+          identities={identities}
+          onIdentityChange={setPickedIdentityId}
           draftsMailboxId={draftsMailbox?.id ?? null}
           sentMailboxId={sentMailbox?.id ?? null}
-          fromAddress={{ email: accounts.data?.[0]?.email ?? session.data?.username ?? '' }}
+          fromAddress={{ email: chosenIdentity?.email ?? accounts.data?.[0]?.email ?? session.data?.username ?? '', name: chosenIdentity?.name }}
           seed={composerSeed}
           onSettled={() => void refresh()}
         />
@@ -726,9 +736,11 @@ export default function MailPage() {
         onOpenChange={setComposerOpen}
         accountId={accountId}
         identityId={identityId}
+        identities={identities}
+        onIdentityChange={setPickedIdentityId}
         draftsMailboxId={draftsMailbox?.id ?? null}
         sentMailboxId={sentMailbox?.id ?? null}
-        fromAddress={{ email: accounts.data?.[0]?.email ?? session.data?.username ?? '' }}
+        fromAddress={{ email: chosenIdentity?.email ?? accounts.data?.[0]?.email ?? session.data?.username ?? '', name: chosenIdentity?.name }}
         seed={composerSeed}
         onSettled={() => void refresh()}
       />

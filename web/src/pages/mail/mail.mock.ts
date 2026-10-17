@@ -452,10 +452,14 @@ function dispatch(method: string, args: Record<string, unknown>): Record<string,
       return { accountId, oldState: emailState, newState: emailState, created: [], updated: [], destroyed: [] }
     }
     case 'Identity/get': {
+      // 与真上游一致：主地址之外，每个别名也是一个 Identity（否则「用别名发信」在 mock 里练不到）。
       return {
         accountId,
         state: mailboxesState,
-        list: [{ id: 'id-default', name: people.me.name, email: people.me.email, replyTo: [], signature: '<p>张伟 · NexAdmin</p>', htmlSignature: true }],
+        list: [
+          { id: 'id-default', name: people.me.name, email: people.me.email, replyTo: [], textSignature: '<p>张伟 · NexAdmin</p>', htmlSignature: true },
+          { id: 'id-alias', name: people.me.name, email: 'zhangwei.alias@nexmail.dev', replyTo: [], textSignature: '', htmlSignature: false },
+        ],
         notFound: [],
       }
     }

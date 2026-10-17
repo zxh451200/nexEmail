@@ -46,6 +46,7 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 | 口令过期 | `credentials.0.expiresAt`（RFC3339）**写得进去也回读得到，但上游根本不强制**：实测把它设成两天前，邮箱仍能用 Basic 登录（200）。所以后台**显式拒绝** `expireDays>0` —— 接住这个值等于给管理员一个假的安全边界。要失效只有重置口令或停用邮箱两条路（都实测有效） |
 | 域容量 | 同样设不了：`x:Domain` 的 `quota`/`quotas`/`diskQuota` 一律 `Invalid property`（账号级三条路也全堵，见上）。容量控制这一版只能靠外部磁盘配额 |
 | DNS 记录权威来源 | `x:Domain/get` 的条目带 `dnsZoneFile`：里面是**可直接粘贴的完整记录**（两个 `v1-{algorithm}-{date}._domainkey` 的 DKIM TXT、SPF、MX、DMARC 等）。这就是「selector 到底填什么」的答案，不用猜也不用去 WebAdmin 翻 |
+| 发信身份 | `Identity/get` 会把主地址与**每个别名**各返回成一个 Identity（实测 m1 + aliasc 两条）。所以撰写框有 1 个以上身份时给出下拉选择，「以别名发信」是可用的；From 头随所选身份一起变，不会出现「身份是 A、显示是 B」。属性名是 `textSignature`（写成 `signature` 拿不到值） |
 | DKIM | 建域时 Stalwart **自动生成** DKIM 密钥，selector 模板 `v{version}-{algorithm}-{date-%Y%m%d}`，日志里可见 `dkim.signature-created`。**但体检页拿不到它**：`dnscheck` 是按「邮箱域名」行里人工填写的 `dkim_selector` 去查 TXT 记录的，上游不会把生成的 selector 传回来。所以换密钥后要人工把新 selector 抄进行里，否则体检一直报缺 DKIM |
 | 管理面隔离 | 普通用户拿不到 `urn:stalwart:jmap` 能力，管理面对数据面不可达 |
 

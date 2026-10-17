@@ -27,6 +27,7 @@ import {
   type EmailBodyPart,
   type Id,
 } from './api'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/framework/ui/select'
 import RecipientsInput from './RecipientsInput'
 import { readCreatedId, saveDraft, sendFromDraft, type DraftPayload } from './jmap'
 
@@ -49,12 +50,18 @@ export interface ComposerSeed {
   keywords?: Record<string, boolean>
 }
 
+/** 一个可选的发件身份（Identity/get 的一项） */
+export type IdentityOption = { id: Id; name: string; email: string }
+
 export interface ComposerProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   accountId: Id | null
   /** 发件身份（Identity/get 的 id）；缺失时发送会给出可见提示 */
   identityId: Id | null
+  /** 全部可选身份（实测：别名各算一个 Identity）。只有 1 个时不显示选择器 */
+  identities?: IdentityOption[]
+  onIdentityChange?: (id: Id) => void
   /** 草稿箱 mailboxId */
   draftsMailboxId: Id | null
   /** 发送成功后要把草稿从哪个邮箱移走（通常是已发送，或直接销毁） */
@@ -128,6 +135,8 @@ export function Composer({
   draftsMailboxId,
   sentMailboxId,
   fromAddress,
+  identities,
+  onIdentityChange,
   seed,
   onSettled,
   onDraftChange,
@@ -429,7 +438,29 @@ export function Composer({
       <FormLayout className="gap-4">
         <div className="flex min-w-0 items-center gap-2 rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs">
           <span className="shrink-0 text-muted-foreground">{t('mail.compose.from')}</span>
-          <span className="num min-w-0 flex-1 truncate text-foreground">{fromAddress.email}</span>
+          {/* 实测每个别名都会成为一个 Identity：多个身份时必须能选，否则「以别名发信」做不出来，
+              而且收件人看到的 From 会与真正的发件身份不一致。只有一个身份时保持静态显示。 */}
+          {(identities?.length ?? 0) > 1 && onIdentityChange ? (
+            <div className="min-w-0 flex-1">
+              <Select value={identityId ?? undefined} onValueChange={(v) => onIdentityChange(v)}>
+                <SelectTrigger
+                  className="w-full min-h-11 border-none bg-transparent px-1 text-xs shadow-none md:min-h-0"
+                  aria-label={t('mail.compose.from')}
+                >
+                  <SelectValue placeholder={fromAddress.email} />
+                </SelectTrigger>
+                <SelectContent>
+                  {(identities ?? []).map((i) => (
+                    <SelectItem key={i.id} value={i.id}>
+                      {i.email}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : (
+            <span className="num min-w-0 flex-1 truncate text-foreground">{fromAddress.email}</span>
+          )}
         </div>
 
         <div className="flex flex-col gap-3 rounded-xl border border-border bg-muted/20 p-3">

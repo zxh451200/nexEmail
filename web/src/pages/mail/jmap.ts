@@ -474,7 +474,9 @@ export async function getIdentities(accountId: Id, opts?: { signal?: AbortSignal
   const res = await callOne<{ list: Array<{ id: Id; name: string; email: string }> }>(
     accountId,
     'Identity/get',
-    { properties: ['id', 'name', 'email', 'replyTo', 'signature', 'htmlSignature'] },
+    // 实测属性名是 textSignature（不是 signature）；别名会各自成为一个 Identity，
+    // 所以这里返回的不止一条，撰写框要用它做「以哪个地址发」。
+    { properties: ['id', 'name', 'email', 'replyTo', 'textSignature', 'htmlSignature'] },
     opts,
   )
   return res.list ?? []
