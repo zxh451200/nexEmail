@@ -5,7 +5,10 @@ data/*
 !data/.gitkeep
 logs/*
 !logs/.gitkeep
-backup/
+# 运行时备份产物目录（锚定到仓库根）。
+# 不能写成 backup/ —— 那会连带吞掉框架自带源码 modules/system/backup/ 与
+# web/src/framework/modules/backup/，导致克隆出来的仓库无法构建。
+/backup/
 config/config.yaml
 .env.local
 *.log
