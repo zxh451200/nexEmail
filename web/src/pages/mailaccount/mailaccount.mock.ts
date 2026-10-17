@@ -350,7 +350,7 @@ defineMock([
       // 与后端同序：形状校验 → 开通状态 → 同域/重复 → 推上游
       const alias = String((body as { alias?: string } | null)?.alias ?? '').toLowerCase().trim()
       if (!alias) mockError(400, '别名不能为空')
-      if (alias.length > 320) mockError(400, '别名过长')
+      if (alias.length > 255) mockError(400, '别名过长（最多 255 字符）')
       if (!mockDomainOf(alias)) mockError(400, '别名必须是完整邮箱地址')
       if (!cur.provisioned) mockError(400, '账号尚未开通，无法添加别名')
       if (alias === cur.email.toLowerCase()) mockError(400, '别名与主地址相同')

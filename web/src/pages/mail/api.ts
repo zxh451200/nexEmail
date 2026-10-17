@@ -164,13 +164,6 @@ export interface EmailFilter {
   [extra: string]: unknown
 }
 
-export interface MailboxFilter {
-  name?: string | null
-  role?: string | null
-  parentId?: Id | null
-  [extra: string]: unknown
-}
-
 /** VacationResponse：单对象，不写脚本 */
 export interface VacationResponse {
   id: Id

@@ -148,7 +148,7 @@ export function MailaccountAliasDialog({
                 inputMode="email"
                 value={value}
                 onChange={(e) => setValue(e.target.value)}
-                maxLength={320}
+                maxLength={255}
                 disabled={!account.provisioned || add.isPending}
                 placeholder={domain ? `ops@${domain}` : t('mailaccount.alias.placeholder')}
                 aria-invalid={formError ? true : undefined}

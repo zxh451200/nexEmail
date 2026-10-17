@@ -45,7 +45,7 @@ NexAdmin 的用户状态变化会通过 Stalwart 的 SCIM v2 端点（`/scim/v2/
 
 `mail:view`（读 session/邮箱列表/附件）、`mail:use`（JMAP 调用与上传）、`maildomain:*`（域名与体检）、`mailaccount:*`（账号开通、口令与别名）。菜单由 `internal/modules/mail/seed.go` 幂等种入，其他角色到「角色管理」分配。
 
-别名（`GET/POST/DELETE /mailaccounts/:id/aliases[/:aid]`）走**先推上游成功、才落本地台账**的顺序：上游是整数组替换语义，反过来会留下一个永远收不到信的别名，台账就不可信了。
+别名（`GET/POST/DELETE /mailaccounts/:id/aliases[/:aid]`）走**锁住账号行 → 算全量列表 → 先推上游成功、才改本地台账**的顺序：上游是整数组替换语义，反过来会留下一个永远收不到信的别名，台账就不可信了；两个并发新增如果不串行，后推的那份会少一项。`FOR UPDATE` 会横跨一次上游 HTTP 调用（秒级），这是刻意的取舍——宁可慢，也不要丢别名。上游成功而本地写失败时留一条 `mail_sync_log(kind="alias", target="alias:<账号ID>")`，补偿动作是**整表重推**（`ReconcileAliases`），一次就收敛两种漂移方向。别名长度上限 255，与列宽一致。
 
 
 ## 双轨凭据与审计边界（必须让使用方知道）
