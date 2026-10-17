@@ -1,0 +1,4 @@
+# 覆盖后端文案 key（同名覆盖框架，见 AGENTS.md 第 2 节）。
+# error.unavailable：邮箱服务（Stalwart）没配或取不到 session 时的提示。
+error:
+  unavailable: 邮箱服务暂时不可用，请稍后再试

@@ -1,0 +1,3 @@
+# Overrides backend message keys (user locale wins over framework, see AGENTS.md section 2).
+error:
+  unavailable: Mail service is temporarily unavailable, please try again later

@@ -5,5 +5,8 @@ package modules
 import (
 	// nexadmin:modules:begin
 	_ "nexemail/internal/modules/example"
+	_ "nexemail/internal/modules/mail"
+	_ "nexemail/internal/modules/mailaccount"
+	_ "nexemail/internal/modules/maildomain"
 	// nexadmin:modules:end
 )
