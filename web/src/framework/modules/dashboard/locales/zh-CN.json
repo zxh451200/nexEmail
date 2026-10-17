@@ -1,0 +1,56 @@
+{
+  "dashboard": {
+    "menu": "工作台",
+    "greeting": {
+      "morning": "早上好",
+      "noon": "中午好",
+      "afternoon": "下午好",
+      "evening": "晚上好"
+    },
+    "welcome": "{{greeting}}，{{name}}",
+    "welcomeSub": "今天是 {{date}}，祝你工作顺利。",
+    "stat": {
+      "users": "用户总数",
+      "todayLogin": "今日登录",
+      "unreadMessages": "未读消息",
+      "storage": "存储用量"
+    },
+    "storageValue": "{{used}} / {{total}} GB",
+    "loginTrend": "近 7 天登录趋势",
+    "requestTrend": "近 7 天请求量",
+    "operRatio": "操作类型占比",
+    "series": {
+      "logins": "登录成功",
+      "failures": "登录失败",
+      "requests": "请求数",
+      "errors": "错误数"
+    },
+    "oper": {
+      "query": "查询",
+      "update": "修改",
+      "insert": "新增",
+      "delete": "删除",
+      "export": "导出"
+    },
+    "todos": "待办事项",
+    "todoMessage": "消息",
+    "todoNotice": "公告",
+    "noTodos": "暂无待办",
+    "quickLinks": "快捷入口",
+    "recentNotices": "最近公告",
+    "noNotices": "暂无公告",
+    "viewMore": "查看更多",
+    "important": "重要",
+    "loadFailed": "数据加载失败",
+    "link": {
+      "user": "用户管理",
+      "role": "角色管理",
+      "dept": "部门管理",
+      "dict": "字典管理",
+      "notice": "通知公告",
+      "message": "消息中心",
+      "file": "文件管理",
+      "operLog": "操作日志"
+    }
+  }
+}

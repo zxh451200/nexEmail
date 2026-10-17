@@ -1,0 +1,25 @@
+error:
+  internal: Internal server error
+  bad_request: Invalid request parameters
+  unauthorized: Not signed in or session expired
+  forbidden: You do not have permission to do this
+  not_found: Resource not found
+  not_initialized: System is not initialized
+  tenant_mismatch: Access to this tenant is not allowed
+  unknown: Unknown error
+auth:
+  provider_missing: Sign-in service is not enabled
+  invalid_credentials: Incorrect username or password
+  captcha_invalid: Incorrect or expired verification code
+  provider:
+    wecom: WeCom
+    dingtalk: DingTalk
+    feishu: Feishu
+    google: Google
+    github: GitHub
+    oidc: OIDC
+setup:
+  local_only: Open http://localhost:%d on the server itself to finish setup
+  token_invalid: Invalid setup token
+  running: Setup is already running
+  invalid_input: Invalid setup parameters

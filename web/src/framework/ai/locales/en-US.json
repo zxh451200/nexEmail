@@ -1,0 +1,20 @@
+{
+  "ai": {
+    "filter": {
+      "placeholder": "Describe what you are looking for, e.g. users disabled last month",
+      "label": "AI filter",
+      "submit": "AI filter",
+      "applied": "Filtered by \"{{text}}\": {{explanation}}",
+      "clear": "Clear AI filter",
+      "failed": "AI filter failed, please try again later"
+    },
+    "translate": {
+      "button": "AI translate",
+      "menuLabel": "Translate to",
+      "empty": "Nothing to translate",
+      "noLanguage": "No other languages available",
+      "failed": "AI translation failed, please try again later",
+      "done": "Translated to {{lang}}"
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "ai": {
+    "filter": {
+      "placeholder": "用一句话描述想找的数据，例如：上个月停用的用户",
+      "label": "AI 筛选",
+      "submit": "AI 筛选",
+      "applied": "已按「{{text}}」筛选：{{explanation}}",
+      "clear": "清除 AI 筛选",
+      "failed": "AI 筛选失败，请稍后重试"
+    },
+    "translate": {
+      "button": "AI 翻译",
+      "menuLabel": "翻译为",
+      "empty": "没有可翻译的内容",
+      "noLanguage": "暂无其他可选语言",
+      "failed": "AI 翻译失败，请稍后重试",
+      "done": "已翻译为 {{lang}}"
+    }
+  }
+}

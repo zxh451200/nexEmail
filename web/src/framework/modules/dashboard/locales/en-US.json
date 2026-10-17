@@ -1,0 +1,56 @@
+{
+  "dashboard": {
+    "menu": "Dashboard",
+    "greeting": {
+      "morning": "Good morning",
+      "noon": "Good noon",
+      "afternoon": "Good afternoon",
+      "evening": "Good evening"
+    },
+    "welcome": "{{greeting}}, {{name}}",
+    "welcomeSub": "Today is {{date}}. Have a productive day.",
+    "stat": {
+      "users": "Total users",
+      "todayLogin": "Logins today",
+      "unreadMessages": "Unread messages",
+      "storage": "Storage used"
+    },
+    "storageValue": "{{used}} / {{total}} GB",
+    "loginTrend": "Logins, last 7 days",
+    "requestTrend": "Requests, last 7 days",
+    "operRatio": "Operation types",
+    "series": {
+      "logins": "Successful",
+      "failures": "Failed",
+      "requests": "Requests",
+      "errors": "Errors"
+    },
+    "oper": {
+      "query": "Query",
+      "update": "Update",
+      "insert": "Create",
+      "delete": "Delete",
+      "export": "Export"
+    },
+    "todos": "To-do",
+    "todoMessage": "Message",
+    "todoNotice": "Notice",
+    "noTodos": "Nothing to do",
+    "quickLinks": "Quick links",
+    "recentNotices": "Recent announcements",
+    "noNotices": "No announcements",
+    "viewMore": "View more",
+    "important": "Important",
+    "loadFailed": "Failed to load data",
+    "link": {
+      "user": "Users",
+      "role": "Roles",
+      "dept": "Departments",
+      "dict": "Dictionaries",
+      "notice": "Announcements",
+      "message": "Messages",
+      "file": "Files",
+      "operLog": "Operation log"
+    }
+  }
+}

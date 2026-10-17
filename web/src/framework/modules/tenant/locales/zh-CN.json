@@ -1,0 +1,24 @@
+{
+  "tenant": {
+    "menu": "租户管理",
+    "title": "租户管理",
+    "description": "管理租户、套餐绑定、域名与有效期",
+    "name": "租户名称",
+    "domain": "域名",
+    "package": "套餐",
+    "expireAt": "过期时间",
+    "newExpireAt": "新的过期时间",
+    "adminUsername": "管理员账号",
+    "adminPassword": "管理员密码",
+    "basicInfo": "基本信息",
+    "adminInfo": "管理员账号",
+    "searchPlaceholder": "搜索名称、域名或管理员账号",
+    "create": "新增租户",
+    "edit": "编辑租户",
+    "renew": "续期",
+    "suspend": "停用",
+    "resume": "恢复",
+    "suspendConfirm": "停用后租户“{{name}}”下的用户将无法登录，确定停用吗？",
+    "deleteConfirm": "确定删除选中的 {{count}} 个租户吗？该操作不可恢复。"
+  }
+}
