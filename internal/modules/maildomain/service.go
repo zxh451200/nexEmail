@@ -68,12 +68,6 @@ func toView(m *Maildomain) View {
 func (f Form) apply(m *Maildomain) error {
 	m.Domain = strings.TrimSpace(f.Domain)
 	m.DkimSelector = strings.TrimSpace(f.DkimSelector)
-	tCheckedAt, err := parseTime(f.CheckedAt)
-	if err != nil {
-		return badReq("invalid checkedAt")
-	}
-	m.CheckedAt = tCheckedAt
-	m.CheckResult = f.CheckResult
 	m.Remark = f.Remark
 	return nil
 }

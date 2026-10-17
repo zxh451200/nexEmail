@@ -1,6 +1,7 @@
 package jmap
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -49,6 +50,14 @@ func (h *Handler) resolveOne(c *gin.Context, userID int64, accountID string) (st
 			response.Fail(c, response.Unavailable("error.unavailable"))
 			return "", false
 		}
+		// 台账自己读不出来（DB 故障）不是「没权限」：报 403 会把排错方向整个带偏。
+		var re *response.Error
+		if errors.As(err, &re) && re.Code >= 500 {
+			h.log.Warn("mail: credential lookup failed", zap.String("account", accountID), zap.Error(err))
+			response.Fail(c, response.Unavailable("error.unavailable"))
+			return "", false
+		}
+		// 归属不成立、账号停用、凭据不可解密都归到 403，且不区分——避免枚举。
 		h.log.Info("mail: credential denied", zap.String("account", accountID), zap.Int64("user", userID))
 		response.Fail(c, response.Forbidden("error.forbidden"))
 		return "", false

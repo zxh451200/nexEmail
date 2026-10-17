@@ -248,9 +248,13 @@ func nextState(err error, attempts, maxAttempts int) (status, detail string) {
 
 func clip(s string) string {
 	// detail 只是给人看的线索：截断即可，本包不接触凭据，无需再打码。
+	// 按 rune 截，避免把中文错误切成乱码。
 	s = strings.TrimSpace(s)
-	if len(s) > 500 {
-		return s[:500] + "…"
+	if len(s) <= 500 {
+		return s
+	}
+	if r := []rune(s); len(r) > 500 {
+		return string(r[:500]) + "…"
 	}
 	return s
 }

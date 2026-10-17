@@ -12,6 +12,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/framework/request/http'
 import type { Page } from '@/framework/request/types'
+import type { MaildomainCheckItem, MaildomainCheckResponse } from '../maildomain/api'
 
 /* ------------------------------------------------------------------ */
 /* JMAP 基础                                                           */
@@ -380,24 +381,13 @@ export function searchDirectoryUsers(keyword: string, pageSize = 8) {
 /* ------------------------------------------------------------------ */
 
 /**
- * 与后端 internal/mail/dnscheck.Item 一一对应（唯一权威形状）：
- * found 是**布尔**，实际记录在 records 里。
- * 早先这里把 found 当成字符串并对它调 .trim()，接真后端会直接 TypeError。
+ * 单项形状的唯一权威定义在 ../maildomain/api.ts（接口 POST /maildomains/:id/check 属于域名资源，
+ * 后端对应 internal/mail/dnscheck.Item：found 是布尔，实际记录在 records 里）。
+ * 这里只别名再导出，避免同一个结构在前端有两份会各自漂移的镜像。
  */
-export interface DomainCheckItem {
-  /** MX / SPF / DKIM / DMARC / MTA-STS / TLSRPT / PTR */
-  kind: string
-  host: string
-  /** 期望的记录形状，例如 "TXT: v=DKIM1; k=rsa; p=..." */
-  expect: string
-  found: boolean
-  records: string[]
-  /** 缺哪条 / 该填什么值 */
-  hint: string
-}
-
-export interface DomainCheckResponse {
-  items: DomainCheckItem[]
+export type {
+  MaildomainCheckItem as DomainCheckItem,
+  MaildomainCheckResponse as DomainCheckResponse,
 }
 
 export interface MaildomainBrief {
@@ -415,18 +405,10 @@ export function useMaildomainOptions(enabled = true) {
 }
 
 export function checkMaildomain(id: string) {
-  return api.post<DomainCheckResponse>(`/maildomains/${id}/check`, {})
+  return api.post<MaildomainCheckResponse>(`/maildomains/${id}/check`, {})
 }
 
-/** 体检项是否通过：只看后端的 found */
-export function checkItemPassed(item: DomainCheckItem): boolean {
-  return item.found === true
-}
-
-/** 体检项查到的记录（去掉空串），用于逐项展开显示 */
-export function checkItemRecords(item: DomainCheckItem): string[] {
-  return (item.records ?? []).filter((x) => x.trim() !== '')
-}
+export { checkItemPassed, checkItemRecords } from '../maildomain/api'
 
 /* ------------------------------------------------------------------ */
 /* 展示用工具（纯函数，多处复用）                                        */

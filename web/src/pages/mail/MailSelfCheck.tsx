@@ -1,6 +1,6 @@
 /**
  * 开发期自检页（路由 hidden，不进菜单）：`/mail/selfcheck`
- * 用来在真实浏览器里点亮 mailhtml.test.ts 的清洗用例（DOMPurify + DOMParser 必须有 DOM，
+ * 用来在真实浏览器里点亮 mailhtml.checks.ts 的清洗用例（DOMPurify + DOMParser 必须有 DOM，
  * node --test 环境跑不了），并展示 iframe 渲染效果。
  */
 import { useEffect, useState } from 'react'
@@ -11,7 +11,7 @@ import { EmptyState } from '@/framework/components/EmptyState'
 import { Button } from '@/framework/ui/button'
 import { cn } from '@/lib/utils'
 import { MailHtmlView } from './MailHtmlView'
-import { runMailHtmlChecks } from './mailhtml.test'
+import { runMailHtmlChecks } from './mailhtml.checks'
 
 const SAMPLE = [
   '<h3>周报</h3><p>见附件，<a href="https://example.com/doc">文档</a>。</p>',

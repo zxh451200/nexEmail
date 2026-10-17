@@ -4,7 +4,6 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { DateTimePicker } from '@/framework/components/DateTimePicker'
 import { ResponsiveDialog } from '@/framework/components/ResponsiveDialog'
 import { FormGrid, FormLayout } from '@/framework/components/FormLayout'
 import { Button } from '@/framework/ui/button'
@@ -22,16 +21,12 @@ export interface MaildomainFormDialogProps {
 interface FormValues {
   domain: string
   dkimSelector: string
-  checkedAt: string
-  checkResult: string
   remark: string
 }
 
 const empty: FormValues = {
   domain: '',
   dkimSelector: '',
-  checkedAt: '',
-  checkResult: '',
   remark: '',
 }
 
@@ -39,8 +34,6 @@ function toValues(r: Maildomain): FormValues {
   return {
     domain: r.domain,
     dkimSelector: r.dkimSelector,
-    checkedAt: r.checkedAt ?? '',
-    checkResult: r.checkResult,
     remark: r.remark,
   }
 }
@@ -49,8 +42,6 @@ function toBody(v: FormValues): MaildomainForm {
   return {
     domain: v.domain.trim(),
     dkimSelector: v.dkimSelector.trim(),
-    checkedAt: v.checkedAt || null,
-    checkResult: v.checkResult,
     remark: v.remark,
   }
 }
@@ -64,8 +55,6 @@ export function MaildomainFormDialog({ open, onOpenChange, editing }: Maildomain
       z.object({
         domain: z.string().trim().max(255).min(1, t('maildomain.validation.domainRequired')),
         dkimSelector: z.string().trim().max(255),
-        checkedAt: z.string(),
-        checkResult: z.string(),
         remark: z.string(),
       }),
     [t],
@@ -129,32 +118,6 @@ export function MaildomainFormDialog({ open, onOpenChange, editing }: Maildomain
                   <FormLabel>{t('maildomain.field.dkimSelector')}</FormLabel>
                   <FormControl>
                     <Input {...field} value={field.value as string} />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
-              name="checkedAt"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('maildomain.field.checkedAt')}</FormLabel>
-                  <FormControl>
-                    <DateTimePicker value={field.value as string} onChange={field.onChange} />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
-              name="checkResult"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('maildomain.field.checkResult')}</FormLabel>
-                  <FormControl>
-                    <Textarea rows={3} {...field} value={field.value as string} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>

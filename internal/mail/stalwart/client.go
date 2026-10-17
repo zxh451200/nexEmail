@@ -196,8 +196,11 @@ func parseProblem(status int, raw []byte) *Error {
 
 func clip(s string) string {
 	s = strings.TrimSpace(s)
-	if len(s) > 300 {
-		return s[:300] + "…"
+	if len(s) <= 300 {
+		return s
+	}
+	if r := []rune(s); len(r) > 300 {
+		return string(r[:300]) + "…"
 	}
 	return s
 }

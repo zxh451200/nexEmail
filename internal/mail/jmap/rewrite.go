@@ -40,7 +40,8 @@ func ParseRequest(body []byte) (*Request, error) {
 		return nil, ErrBadRequest
 	}
 	for _, u := range r.Using {
-		if strings.EqualFold(u, managementURN) {
+		// 整个私有命名空间都拒，不只那一条精确 URN：将来多一个 x: 子能力也不会漏。
+		if strings.HasPrefix(strings.ToLower(u), "urn:stalwart:") {
 			return nil, ErrAdminMethod
 		}
 	}
@@ -101,12 +102,22 @@ func RewriteForBrowser(doc map[string]any) map[string]any {
 	return out
 }
 
-// Expand 按 JMAP 的 URI 模板规则展开占位符；值做百分号编码，防止注入额外路径或查询。
-// type 里带斜杠（image/png）也必须整体编码，所以模板只能把 type/name 放在 query 上。
+// Expand 按 JMAP 的 URI 模板规则展开占位符。
+// '?' 之前的段用 PathEscape（斜杠必须锁在段内），之后的用 QueryEscape（值在 query 里）。
+// 一律 QueryEscape 会把路径段里的斜杠也变成 %2F，而 Go 侧 c.Param 不会替你解回 query 编码。
 func Expand(tpl string, vals map[string]string) string {
-	out := tpl
+	head, tail := tpl, ""
+	if i := strings.IndexByte(tpl, '?'); i >= 0 {
+		head, tail = tpl[:i], tpl[i:]
+	}
+	escape := func(s string) string { return url.PathEscape(s) }
+	return applyTemplate(head, vals, escape) + applyTemplate(tail, vals, url.QueryEscape)
+}
+
+func applyTemplate(part string, vals map[string]string, esc func(string) string) string {
+	out := part
 	for k, v := range vals {
-		out = strings.ReplaceAll(out, "{"+k+"}", url.QueryEscape(v))
+		out = strings.ReplaceAll(out, "{"+k+"}", esc(v))
 	}
 	return out
 }

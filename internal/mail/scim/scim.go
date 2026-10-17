@@ -29,14 +29,6 @@ var (
 	ErrNoPrincipal = errors.New("scim: 目录里没有该账号")
 )
 
-// User 是同步过去的最小画像。Emails 为空时 UserName 必须是完整地址（Stalwart 用邮箱登录）。
-type User struct {
-	UserName    string
-	DisplayName string
-	Emails      []string
-	Active      bool
-}
-
 type Client struct {
 	base string
 	key  string
@@ -78,36 +70,6 @@ func (c *Client) find(ctx context.Context, userName string) (string, error) {
 		}
 	}
 	return "", nil
-}
-
-// Upsert 存在则整体替换（PUT），不存在则创建（POST）。幂等，可安全重试。
-func (c *Client) Upsert(ctx context.Context, u User) error {
-	if !c.Ready() {
-		return ErrDisabled
-	}
-	if strings.TrimSpace(u.UserName) == "" {
-		return errors.New("scim: userName 为空")
-	}
-	body := map[string]any{
-		"schemas":  []string{"urn:ietf:params:scim:schemas:core:2.0:User"},
-		"userName": u.UserName,
-		"active":   u.Active,
-	}
-	if u.DisplayName != "" {
-		body["displayName"] = u.DisplayName
-	}
-	if len(u.Emails) > 0 {
-		body["emails"] = scimEmails(u.Emails)
-	}
-	id, err := c.find(ctx, u.UserName)
-	if err != nil {
-		return err
-	}
-	if id == "" {
-		return c.do(ctx, http.MethodPost, c.base+UsersPath, body, nil)
-	}
-	body["id"] = id
-	return c.do(ctx, http.MethodPut, c.base+UsersPath+"/"+url.PathEscape(id), body, nil)
 }
 
 // SetActive 改一个已存在 principal 的启用状态；账号不存在时返回 ErrNoPrincipal，
@@ -167,14 +129,6 @@ func (c *Client) do(ctx context.Context, method, endpoint string, body any, out 
 	return nil
 }
 
-func scimEmails(emails []string) []any {
-	out := make([]any, 0, len(emails))
-	for _, e := range emails {
-		out = append(out, map[string]any{"value": e, "type": "work", "primary": len(out) == 0})
-	}
-	return out
-}
-
 // scimDetail 只取 SCIM 错误里的 detail/status，绝不回吐整个响应体（里面可能有账号画像）。
 func scimDetail(payload []byte) string {
 	var e struct {
@@ -189,8 +143,11 @@ func scimDetail(payload []byte) string {
 
 func truncate(s string) string {
 	s = strings.ReplaceAll(strings.TrimSpace(s), "\n", " ")
-	if len(s) > 180 {
-		return s[:180] + "…"
+	if len(s) <= 180 {
+		return s
+	}
+	if r := []rune(s); len(r) > 180 {
+		return string(r[:180]) + "…"
 	}
 	return s
 }

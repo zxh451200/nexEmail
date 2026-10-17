@@ -11,6 +11,7 @@ import { FormGrid, FormLayout } from '@/framework/components/FormLayout'
 import { Button } from '@/framework/ui/button'
 import { Input } from '@/framework/ui/input'
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/framework/ui/form'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/framework/ui/select'
 import { useSaveMailaccount, type Mailaccount, type MailaccountForm } from './api'
 
 export interface MailaccountFormDialogProps {
@@ -171,9 +172,16 @@ export function MailaccountFormDialog({ open, onOpenChange, editing }: Mailaccou
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>{t('mailaccount.field.status')}</FormLabel>
-                  <FormControl>
-                    <Input {...field} value={field.value as string} />
-                  </FormControl>
+                  {/* 后端 isEnabled 认 enabled/disabled，留空按启用处理，所以只给这两个值 */}
+                  <Select value={(field.value as string) || 'enabled'} onValueChange={field.onChange}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="enabled">{t('mailaccount.status.enabled')}</SelectItem>
+                      <SelectItem value="disabled">{t('mailaccount.status.disabled')}</SelectItem>
+                    </SelectContent>
+                  </Select>
                   <FormMessage />
                 </FormItem>
               )}

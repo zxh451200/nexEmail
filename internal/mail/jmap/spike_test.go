@@ -120,6 +120,8 @@ func TestSpikeAgainstRealStalwart(t *testing.T) {
 		"App Password 能否用于 ManageSieve(4190)",
 		"Stalwart 有无内置反病毒钩子",
 		"出站 25 端口真实可达性与 IP 段信誉",
+		"SCIM /scim/v2/Users 是否默认开启（要另配 NEXADMIN_MAIL_ADMIN_KEY 才能试）",
+		"SCIM 的 filter `userName eq` 与 PATCH active 语义、userName 大小写规则",
 	} {
 		t.Logf("仍未确认：%s", item)
 	}

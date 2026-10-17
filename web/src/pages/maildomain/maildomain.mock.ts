@@ -96,7 +96,8 @@ defineMock([
     handler: ({ body }) => {
       const now = new Date().toISOString()
       const f = body as MaildomainForm
-      const row: Maildomain = { ...f, id: genId(), createdAt: now, updatedAt: now }
+      // 新建行还没体检过：checkedAt / checkResult 只由体检接口写，表单里没有
+      const row: Maildomain = { ...f, id: genId(), createdAt: now, updatedAt: now, checkedAt: null, checkResult: '' }
       items = [...items, row]
       return row
     },

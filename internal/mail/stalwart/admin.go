@@ -592,3 +592,6 @@ func normalizeDomain(s string) string {
 //  5. destroy 的参数形状（当前用数组）、notUpdated/notDestroyed 的形状。
 //  6. quota 的字段名与单位（当前按字节下发）。
 //  7. urn 列表是否需要额外的 urn:ietf:params:jmap:principal 之类。
+//  8. SCIM（internal/mail/scim）：/scim/v2/Users 是否默认开启、filter 语法是否支持
+//     `userName eq "x"`、PATCH [{"op":"replace","path":"active"}] 是否被接受。
+//  9. SCIM 的 userName 大小写语义（我们按小写邮箱写入并以此回查）。

@@ -23,7 +23,10 @@ import (
 // 任何内存假件都只是在验证我自己写的假件。默认跳过，给 DSN 才跑。
 //
 //	NEXADMIN_VERIFY_ENGINE=mysql NEXADMIN_VERIFY_DSN="root@tcp(127.0.0.1:3306)/nexmail_verify?parseTime=true" \
-//	  go test ./internal/mail/sync/ -run TestLiveClaim -v
+//	  go test -p 1 ./internal/mail/sync/ -run TestLiveClaim -v
+//
+// 必须带 `-p 1`（或一次只跑一个包）：migratecheck 与 mailaccount 的真库闸共用同一个专用库，
+// 三个包都建/删 mail_sync_log，并行跑会互相删表，报出与代码无关的红。
 func TestLiveClaimIsExclusive(t *testing.T) {
 	engine := strings.ToLower(os.Getenv("NEXADMIN_VERIFY_ENGINE"))
 	dsn := os.Getenv("NEXADMIN_VERIFY_DSN")

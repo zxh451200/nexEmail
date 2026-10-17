@@ -17,8 +17,6 @@ export interface Maildomain {
 export interface MaildomainForm {
   domain: string
   dkimSelector: string
-  checkedAt: string | null
-  checkResult: string
   remark: string
 }
 

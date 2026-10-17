@@ -100,6 +100,10 @@
       "unavailableTitle": "邮件服务不可用",
       "retry": "重试",
       "notProvisioned": "该邮箱还没在邮件服务上开通，先开通才能添加别名。"
+    },
+    "status": {
+      "enabled": "启用",
+      "disabled": "停用"
     }
   }
 }

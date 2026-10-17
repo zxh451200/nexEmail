@@ -27,7 +27,6 @@ import type {
   JmapResponse,
   JmapSession,
   Mailbox,
-  MailboxFilter,
   MethodCall,
   ProblemDetails,
   Thread,
@@ -220,20 +219,6 @@ const EMAIL_READ_PROPS = [
 export async function getMailboxes(accountId: Id, opts?: { signal?: AbortSignal }): Promise<Mailbox[]> {
   const res = await callOne<{ list: Mailbox[] }>(accountId, 'Mailbox/get', { properties: [...MAILBOX_PROPS] }, opts)
   return res.list ?? []
-}
-
-export async function queryMailboxEmailIds(
-  accountId: Id,
-  filter: MailboxFilter,
-  opts?: { sort?: Array<{ property: string; isAscending?: boolean }>; signal?: AbortSignal },
-): Promise<Id[]> {
-  const res = await callOne<{ ids: Id[]; total: number }>(
-    accountId,
-    'Mailbox/query',
-    { filter, sort: opts?.sort ?? [{ property: 'name', isAscending: true }] },
-    opts,
-  )
-  return res.ids ?? []
 }
 
 export interface EmailQueryPage {

@@ -16,12 +16,10 @@ import (
 
 const testKey = "super-secret-admin-key"
 
-// fakeSCIM 记录收到的请求，模拟「按 userName 查 -> 有则改、无则建」。
+// fakeSCIM 记录收到的请求，模拟「按 userName 查 -> 有则改」。
 type fakeSCIM struct {
 	existing map[string]string // userName -> id
 	calls    []string
-	authSeen []string
-	bodies   []string
 	lastFlag *bool
 }
 
@@ -29,9 +27,6 @@ func (f *fakeSCIM) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc(UsersPath, func(w http.ResponseWriter, r *http.Request) {
 		f.calls = append(f.calls, r.Method)
-		f.authSeen = append(f.authSeen, r.Header.Get("Authorization"))
-		body, _ := io.ReadAll(r.Body)
-		f.bodies = append(f.bodies, string(body))
 		switch r.Method {
 		case http.MethodGet:
 			name := r.URL.Query().Get("filter")
@@ -45,17 +40,13 @@ func (f *fakeSCIM) handler() http.Handler {
 				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"totalResults": 0, "resources": []any{}})
-		case http.MethodPost:
-			f.created(w, body)
 		default:
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
 	})
 	mux.HandleFunc(UsersPath+"/", func(w http.ResponseWriter, r *http.Request) {
 		f.calls = append(f.calls, r.Method)
-		f.authSeen = append(f.authSeen, r.Header.Get("Authorization"))
 		body, _ := io.ReadAll(r.Body)
-		f.bodies = append(f.bodies, string(body))
 		if r.Method == http.MethodPatch && f.lastFlag != nil {
 			var p struct {
 				Operations []struct {
@@ -77,16 +68,6 @@ func (f *fakeSCIM) handler() http.Handler {
 	return mux
 }
 
-func (f *fakeSCIM) created(w http.ResponseWriter, body []byte) {
-	var u map[string]any
-	_ = json.Unmarshal(body, &u)
-	id := "prin-new"
-	if name, ok := u["userName"].(string); ok {
-		f.existing[name] = id
-	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"id": id})
-}
-
 // clientFor 用真实装配路径造客户端：环境变量 → settings.Load(nil) → scim.New。
 // （settings.Load 在 db==nil 时只读环境变量，正是部署形态。）
 func clientFor(t *testing.T, f *fakeSCIM) *Client {
@@ -102,37 +83,6 @@ func clientFor(t *testing.T, f *fakeSCIM) *Client {
 	c := New(cfg)
 	c.hc.Timeout = 5 * time.Second
 	return c
-}
-
-func TestUpsertCreatesWhenMissing(t *testing.T) {
-	f := &fakeSCIM{existing: map[string]string{}}
-	c := clientFor(t, f)
-	if err := c.Upsert(context.Background(), User{UserName: "new@x.example", DisplayName: "New", Active: true}); err != nil {
-		t.Fatal(err)
-	}
-	if !contains(f.calls, http.MethodGet) || !contains(f.calls, http.MethodPost) {
-		t.Fatalf("期望先查后建，实际调用 %v", f.calls)
-	}
-	if f.existing["new@x.example"] == "" {
-		t.Fatal("POST 没落到假上游")
-	}
-	if !strings.Contains(f.bodies[len(f.bodies)-1], `"userName":"new@x.example"`) {
-		t.Errorf("POST 请求体缺 userName: %s", f.bodies[len(f.bodies)-1])
-	}
-}
-
-func TestUpsertReplacesWhenPresent(t *testing.T) {
-	f := &fakeSCIM{existing: map[string]string{"eve@x.example": "prin-9"}}
-	c := clientFor(t, f)
-	if err := c.Upsert(context.Background(), User{UserName: "eve@x.example", Active: false}); err != nil {
-		t.Fatal(err)
-	}
-	if !contains(f.calls, http.MethodPut) {
-		t.Fatalf("已存在的账号应走 PUT，实际 %v", f.calls)
-	}
-	if contains(f.calls, http.MethodPost) {
-		t.Fatal("已存在的账号不该再 POST 建号")
-	}
 }
 
 func TestSetActiveUnknownPrincipalIsNotSilent(t *testing.T) {
@@ -199,16 +149,4 @@ func TestDisabledClientShortCircuits(t *testing.T) {
 	if err := c.SetActive(context.Background(), "a@x.example", true); !errors.Is(err, ErrDisabled) {
 		t.Fatalf("未配置应返回 ErrDisabled，得到 %v", err)
 	}
-	if err := c.Upsert(context.Background(), User{UserName: "a@x.example"}); !errors.Is(err, ErrDisabled) {
-		t.Fatalf("未配置 Upsert 应返回 ErrDisabled，得到 %v", err)
-	}
-}
-
-func contains(list []string, v string) bool {
-	for _, x := range list {
-		if x == v {
-			return true
-		}
-	}
-	return false
 }

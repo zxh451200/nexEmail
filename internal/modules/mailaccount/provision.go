@@ -34,6 +34,14 @@ func (s *Service) Provision(ctx context.Context, accountID idgen.ID) error {
 // RetryFromLog 是补偿 worker 的入口（签名与 internal/mail/sync 的 Retry 一致）。
 // 已经开通完成的账号直接返回 nil，避免反复轮换凭据。
 func (s *Service) RetryFromLog(ctx context.Context, tk syncworker.Task) error {
+	if tk.Kind == SyncKindAlias {
+		// 别名变更失败：重推该账号的本地全量列表即可收敛（上游是整数组替换语义）。
+		id, err := aliasAccountFromTarget(tk.Target)
+		if err != nil {
+			return err
+		}
+		return s.ReconcileAliases(tenant.With(ctx, idgen.ID(tk.TenantID)), id)
+	}
 	if tk.Kind == SyncKindScim {
 		// 目录同步失败：以本地状态为准重推一次，幂等可反复执行。
 		id, err := idgen.Parse(tk.Target)

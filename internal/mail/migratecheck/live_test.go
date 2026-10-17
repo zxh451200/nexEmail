@@ -27,6 +27,9 @@ import (
 //	  go test ./internal/mail/migratecheck/ -run TestLiveMigrations -v
 //
 // mariadb 走 mysql 驱动，用 NEXADMIN_VERIFY_ENGINE=mysql 即可。
+//
+// 多包一起跑时要带 `-p 1`：sync 与 mailaccount 的真库闸用同一个专用库、同一批表名，
+// 并行会互相删表，红的是闸而不是代码。
 func TestLiveMigrations(t *testing.T) {
 	engine := strings.ToLower(strings.TrimSpace(os.Getenv("NEXADMIN_VERIFY_ENGINE")))
 	dsn := strings.TrimSpace(os.Getenv("NEXADMIN_VERIFY_DSN"))
@@ -38,6 +41,24 @@ func TestLiveMigrations(t *testing.T) {
 	}
 
 	db := open(t, engine, dsn)
+
+	// 结构真的落到了库里，并且关键列在（cred_cipher 是密文列，绝不能少）
+	want := map[string][]string{
+		"maildomain":        {"domain", "dkim_selector", "checked_at", "check_result"},
+		"mailaccount":       {"cred_cipher", "stalwart_account_id", "stalwart_principal_id", "stalwart_domain_id", "last_used_at"},
+		"mail_app_password": {"account_id", "cred_cipher", "app_password_id", "revoked"},
+		"mail_alias":        {"account_id", "alias"},
+		"mail_sync_log":     {"kind", "target", "status", "attempts"},
+	}
+	// 先登记清理再建表：中途 t.Fatalf 也要把表删干净，否则专用库里留下半套结构，
+	// 下一条真库测试会撞上「表已存在」，看起来像代码坏了。
+	t.Cleanup(func() {
+		if os.Getenv("NEXADMIN_VERIFY_KEEP") != "1" {
+			dropAll(t, db, want)
+		} else {
+			t.Log("NEXADMIN_VERIFY_KEEP=1：保留建出来的表")
+		}
+	})
 
 	root := moduleRoot(t)
 	dir := filepath.Join(root, "migrations", "business", engine)
@@ -65,13 +86,6 @@ func TestLiveMigrations(t *testing.T) {
 		t.Logf("%s 执行通过", filepath.Base(f))
 	}
 
-	// 结构真的落到了库里，并且关键列在（cred_cipher 是密文列，绝不能少）
-	want := map[string][]string{
-		"mailaccount":       {"cred_cipher", "stalwart_account_id", "stalwart_principal_id", "stalwart_domain_id", "last_used_at"},
-		"mail_app_password": {"account_id", "cred_cipher", "app_password_id", "revoked"},
-		"mail_alias":        {"account_id", "alias"},
-		"mail_sync_log":     {"kind", "target", "status", "attempts"},
-	}
 	for table, cols := range want {
 		if !db.Migrator().HasTable(table) {
 			t.Errorf("表 %s 没建出来", table)
@@ -82,12 +96,6 @@ func TestLiveMigrations(t *testing.T) {
 				t.Errorf("表 %s 缺列 %s", table, c)
 			}
 		}
-	}
-
-	if os.Getenv("NEXADMIN_VERIFY_KEEP") != "1" {
-		dropAll(t, db, want)
-	} else {
-		t.Log("NEXADMIN_VERIFY_KEEP=1：保留建出来的表")
 	}
 }
 

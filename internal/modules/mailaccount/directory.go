@@ -52,6 +52,10 @@ func (s *Service) SyncUserRows(ctx context.Context, userID int64) (pushed, skipp
 		if e := s.pushPrincipal(ctx, p.row, p.active); e != nil {
 			if isPrincipalMissing(e) {
 				skipped++
+				// 跳过必须留痕：真实例上若 SCIM 查不到该 userName，
+				// 会出现「本地已停用、邮箱还在收发」的空档，没有警告就没人发现。
+				s.log.Warn("mailaccount: 目录同步跳过该账号",
+					zap.Int64("accountId", int64(p.row.ID)), zap.String("email", p.row.Email), zap.Error(e))
 				continue
 			}
 			// 失败要能自愈：落 sync 日志，由补偿 worker 重试。
