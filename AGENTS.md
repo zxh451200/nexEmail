@@ -14,7 +14,7 @@
 2. 扩展点：模块可选接口（`auth.Provider`、`setup.Seeder`、`setup.StartupSeeder`、`migrate.SourceProvider`）、中间件（`core/middleware` 的 `RateLimit`）、`config/locales/<lang>.yaml` 覆盖后端文案 key。
 3. 事件/任务：`event.Subscribe(event.SubscriberFunc(...))` 订阅 `user.created` 等；`job.Register("类型", handler)` 注册异步任务。
 4. 覆盖/替换：前端在 `web/src/pages/` 的 `route.tsx` 声明与内置页相同的 path，整页覆盖（pages > plugins > 框架）；后端在 `disabled_modules` 停用内置模块，并在 `internal/modules/` 提供**不同 Name()** 的替代模块（同名会被一起停用）。
-5. 向框架提需求：以上都不行（如换租户解析 `WithTenantResolver` 需要改 main.go、数据范围包在 `modules/internal` 不可导入）就停下，写清缺口交给人，**绝不手改框架区**。
+5. 向框架提需求：以上都不行就停下，写清缺口交给人，**绝不手改框架区**。（两个曾被误记为「做不了」的例子：换租户解析 `core.WithTenantResolver` **不需要**改 main.go——`cmd/server/main.go` 已消费 `internal/boot/boot.go` 的 `Options()`；数据范围包 `nexemail/core/datascope`、`nexemail/core/roleassign` 是公开包可直接导入。真正导不进去的是 `nexemail/modules/internal/*`（oauthflow/recbin/session/smscode），Go 的 internal 规则把它锁在 `modules/` 子树内。）
 
 ## 3. 后端
 - 一个目录一个模块：`internal/modules/<名>/`，`init(){ core.RegisterBuiltin(module{}) }`，实现 `Name()`（全局唯一，与内置模块/插件 id 重名启动即报错）+ `Register(r *gin.RouterGroup, d *core.Deps)`；`internal/modules/modules.go` 标记行之间的空导入由 `add module` 维护。**不要在 main.go 注册模块，main.go 不改。**
