@@ -50,12 +50,14 @@ func (s *Service) IssuePassword(ctx context.Context, accountID idgen.ID, f Passw
 	if err != nil {
 		return nil, err
 	}
-	// 实测：上游支持 credentials.0.expiresAt（`expires` 这个写法会被拒），
-	// 但当前版本的开通/停用/重推路径都按「不过期」走，还没把过期时间接进 SetCredential 的签名。
-	// 与其默默收下 f.ExpireDays 再丢掉（用户会以为口令几天后失效），不如明确拒绝。
+	// 实测（0.16.26 社区版）：`credentials.0.expiresAt` 写得进去、也回读得到，但**上游根本不强制**——
+	// 把过期时间设成两天前，邮箱照样能 Basic 登录拿到 200。
+	// 所以这里必须明确拒绝，而不是接住 ExpireDays 存进台账：那会让人以为口令几天后自动失效，
+	// 真实风险是口令早已泄了却还在用。要失效请重置口令或停用邮箱（两者都实测有效）。
 	if f.ExpireDays > 0 {
 		return nil, response.Conflict("error.conflict").WithMsg(
-			"当前版本不支持给邮箱口令设过期时间；口令会一直有效，要失效请重置或停用邮箱")
+			"邮件服务不会强制执行口令过期时间（实测设为已过期仍能登录），因此不支持按天数过期；" +
+				"要停止访问请重置口令或停用该邮箱")
 	}
 	password, err := generateMailPassword()
 	if err != nil {

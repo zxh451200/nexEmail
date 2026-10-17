@@ -34,6 +34,7 @@
     "field": {
       "domain": "域名",
       "dkimSelector": "DKIM 选择器",
+      "dkimSelectorHint": "填邮件服务实际在用的 selector，形如 v1-rsa-20261018。权威来源是 Stalwart 的 x:Domain/get 返回里的 dnsZoneFile（就是可直接粘贴的 DKIM/SPF/MX/DMARC 记录）；留空时体检按 default 查询。",
       "checkedAt": "最近体检时间",
       "checkResult": "体检结果",
       "remark": "备注"

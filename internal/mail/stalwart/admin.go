@@ -411,7 +411,8 @@ var ErrSingleCredential = errors.New("stalwart: 社区版每个邮箱只支持�
 
 // ErrNoQuotaField 同样是实测结论：x:Account 没有可写的配额属性
 // （`quota` 报 Invalid property，`quotas` 的 map 键一律 Invalid key），也没有 x:Quota 对象
-// （unknownMethod）。存储配额只能等上游开放该字段，或在 Stalwart 侧按域设置。
+// （unknownMethod）。域级也试过：quota/quotas/diskQuota 一律 Invalid property，
+// 所以这一版**无处可设**，容量只能在 Stalwart 之外做（磁盘配额）。
 var ErrNoQuotaField = errors.New("stalwart: 该版本的管理面不支持设置账号存储配额")
 
 // CreateAppPassword / SetQuota 保留签名但立刻失败：让业务层拿到明确原因，
@@ -518,7 +519,11 @@ func normalizeDomain(s string) string {
 //	凭据          每账号只允许一把 Password；credentials 整 map 替换；置空后 Basic 立刻 401（邮箱保留）。
 //	别名          条目 {"0":{"name":本地部分,"domainId":域 id}}；整表替换（推 [A,B] 再推 [C] 只剩 C）；
 //	            上游会把 name 规范化成小写并补 enabled:true。
-//	配额          无解：quota 报 Invalid property，quotas 的 map 键一律 Invalid key，x:Quota unknownMethod。
+//	配额          无解：quota 报 Invalid property，quotas 的 map 键一律 Invalid key，x:Quota unknownMethod；
+//	            域级也不行（quota/quotas/diskQuota 一律 Invalid property），容量只能靠外部磁盘配额。
+//	口令过期       credentials.0.expiresAt 写得进也回读得到，但**不强制**：设成两天前仍能 Basic 登录。
+//	DNS 记录       x:Domain/get 带 dnsZoneFile，是可粘贴的权威记录（DKIM 两个 selector、SPF、MX、DMARC）——
+//	            体检页要填的 dkim_selector 就从这里来。
 //	应用专用口令   做不到：x:AppPassword create 四种字段组合全部 notFound。
 //	SCIM         企业版专属：/scim/v2/Users 返回 403 "only available in the Enterprise edition"，
 //	            域对象上也有 allowScimProvisioning:false。目录同步因此走本包的管理面对象。

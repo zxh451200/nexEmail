@@ -43,7 +43,9 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 | 应用专用口令 | **社区版做不到**：`x:AppPassword` 的 create 四种字段组合全部 notFound。第三方客户端只能用邮箱口令本身 |
 | 账号配额 | **设不了**：`quota` 报 Invalid property，`quotas` 的 map 键一律 Invalid key，`x:Quota` unknownMethod |
 | SCIM | `/scim/v2/Users` 返回 403 `SCIM provisioning is only available in the Enterprise edition`，域对象上还有 `allowScimProvisioning:false` |
-| 口令过期 | `credentials.0.expiresAt`（RFC3339）实测可写并会回读；写成 `expires` 会被拒（`Invalid property credentials/expires`）。当前版本还没把它接进 `SetCredential`，所以后台**显式拒绝** `expireDays>0`，不静默丢弃 |
+| 口令过期 | `credentials.0.expiresAt`（RFC3339）**写得进去也回读得到，但上游根本不强制**：实测把它设成两天前，邮箱仍能用 Basic 登录（200）。所以后台**显式拒绝** `expireDays>0` —— 接住这个值等于给管理员一个假的安全边界。要失效只有重置口令或停用邮箱两条路（都实测有效） |
+| 域容量 | 同样设不了：`x:Domain` 的 `quota`/`quotas`/`diskQuota` 一律 `Invalid property`（账号级三条路也全堵，见上）。容量控制这一版只能靠外部磁盘配额 |
+| DNS 记录权威来源 | `x:Domain/get` 的条目带 `dnsZoneFile`：里面是**可直接粘贴的完整记录**（两个 `v1-{algorithm}-{date}._domainkey` 的 DKIM TXT、SPF、MX、DMARC 等）。这就是「selector 到底填什么」的答案，不用猜也不用去 WebAdmin 翻 |
 | DKIM | 建域时 Stalwart **自动生成** DKIM 密钥，selector 模板 `v{version}-{algorithm}-{date-%Y%m%d}`，日志里可见 `dkim.signature-created`。**但体检页拿不到它**：`dnscheck` 是按「邮箱域名」行里人工填写的 `dkim_selector` 去查 TXT 记录的，上游不会把生成的 selector 传回来。所以换密钥后要人工把新 selector 抄进行里，否则体检一直报缺 DKIM |
 | 管理面隔离 | 普通用户拿不到 `urn:stalwart:jmap` 能力，管理面对数据面不可达 |
 
@@ -87,7 +89,7 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 
 ## 配额（只是本地台账）
 
-`mailaccount.quota_mb`（列 `quota_mb`，界面「配额 (MB)」）**不会向上游下发**：0.16.26 的管理面里 `quota` 报 Invalid property、`quotas` 的 map 键一律 Invalid key、`x:Quota` unknownMethod，三条路都堵死。所以这个字段现在的语义是「本地登记 + 展示」，写它不改变 Stalwart 的实际容量限制。按域配容量这条路**本仓库没有实测过**（实测表只覆盖账号级字段），要落地得先在真实实例上确认域级设置项，别照这句话直接配生产。上游能设账号级配额之后要做的：把 `quota_mb` 从「只记账」升级成「下发 + 回读校验」，并在同步里带上它。
+`mailaccount.quota_mb`（列 `quota_mb`，界面「配额 (MB)」）**不会向上游下发**：0.16.26 的管理面里 `quota` 报 Invalid property、`quotas` 的 map 键一律 Invalid key、`x:Quota` unknownMethod，三条路都堵死。所以这个字段现在的语义是「本地登记 + 展示」，写它不改变 Stalwart 的实际容量限制。**域级也实测过了**：`x:Domain` 的 `quota`/`quotas`/`diskQuota` 一律 `Invalid property`，所以这一版无处可设，容量只能靠 Stalwart 之外的磁盘配额（`SetQuota` 已返回明确的 `ErrNoQuotaField`，不会发一次注定被拒的请求）。
 
 ## 一期显式不做
 

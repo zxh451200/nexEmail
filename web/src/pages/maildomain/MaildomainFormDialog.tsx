@@ -119,6 +119,9 @@ export function MaildomainFormDialog({ open, onOpenChange, editing }: Maildomain
                   <FormControl>
                     <Input {...field} value={field.value as string} />
                   </FormControl>
+                  {/* selector 猜不出来：体检按它查 TXT，填错就等于「DKIM 未通过」的假警报。
+                      权威来源是 Stalwart x:Domain/get 的 dnsZoneFile（实测含可粘贴的完整记录）。 */}
+                  <p className="text-xs text-muted-foreground">{t('maildomain.field.dkimSelectorHint')}</p>
                   <FormMessage />
                 </FormItem>
               )}
