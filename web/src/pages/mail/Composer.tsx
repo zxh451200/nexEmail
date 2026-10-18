@@ -356,8 +356,10 @@ export function Composer({
     try {
       const existing = draftIdRef.current
       if (existing) {
-        // 已有草稿：先把它更新成最新内容再提交，避免发出旧版本
-        await saveDraft(accountId, { updateId: existing, payload }, stateRef.current).catch(() => null)
+        // 已有草稿：先把它更新成最新内容再提交。更新失败必须**中止发送**：
+        // 以前这里 .catch(() => null) 把失败吞掉，结果发出的可能是编辑器里的旧版本，
+        // 而用户看到的仍是「已发送」。
+        await saveDraft(accountId, { updateId: existing, payload }, stateRef.current)
         await sendFromDraft(accountId, { draftEmailId: existing }, identityId, sentMailboxId ?? undefined)
       } else {
         const createId = `send-${Date.now().toString(36)}`

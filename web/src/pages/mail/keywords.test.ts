@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { exceedsAttachmentLimit, firstUsableAccount, isFlagged, isUnread, keywordsLabel, sessionHasCapability, vacationSetOutcome } from './keywords.ts'
+import { exceedsAttachmentLimit, firstUsableAccount, isFlagged, isUnread, keywordsLabel, sessionHasCapability, setWriteFailed, vacationSetOutcome } from './keywords.ts'
 
 const idt = (k: string) => k
 
@@ -78,4 +78,22 @@ test('休假回复写入的成败按实测形状判：updated 的键在不在，
   assert.deepEqual(vacationSetOutcome({ created: { vacation: { id: 'singleton' } } }, null), { ok: true, id: 'singleton' })
   assert.equal(vacationSetOutcome({ created: {}, notCreated: { vacation: { type: 'serverNotConfigured' } } }, null).ok, false)
   assert.equal(vacationSetOutcome({ created: {} }, null).ok, false)
+})
+
+test('JMAP 写操作：没抛错不等于写进去了', () => {
+  // create 成功：created 里有这个别名（值长什么样不管）
+  assert.equal(setWriteFailed({ created: { submission: { id: 's1' } } }, 'submission', 'create').failed, false)
+  // create 被拒：方法 ok，原因在 notCreated 里 —— 必须判失败，并且把原因带出来
+  const denied = setWriteFailed({ created: {}, notCreated: { submission: { type: 'invalidProperties' } } }, 'submission', 'create')
+  assert.equal(denied.failed, true)
+  assert.equal(denied.reason, 'invalidProperties')
+  // 什么都没回（只有 newState）也算失败：不给「静默没保存」留活路
+  assert.equal(setWriteFailed({}, 'draft-1', 'create').failed, true)
+  // created 里只有**别人的**别名：这次写没落地，不能因为「created 非空」就放行
+  assert.equal(setWriteFailed({ created: { 'other-alias': { id: 'e9' } } }, 'draft-1', 'create').failed, true)
+  assert.equal(setWriteFailed({ created: { 'draft-1': { id: 'e9' } } }, 'draft-1', 'create').failed, false)
+  // update：实测成功形态是 updated:{<id>:null}，值为 null 仍是成功
+  assert.equal(setWriteFailed({ updated: { 'e1': null } }, 'e1', 'update').failed, false)
+  assert.equal(setWriteFailed({ updated: {}, notUpdated: { e1: { type: 'ifInStateMismatch' } } }, 'e1', 'update').failed, true)
+  assert.equal(setWriteFailed({}, 'e1', 'update').failed, true)
 })

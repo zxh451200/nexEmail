@@ -71,6 +71,50 @@ export interface SetLike {
 }
 
 /**
+ * 判定一次 JMAP 写操作到底有没有落到对象上。**方法 ok 不等于对象写成功**：
+ * 失败放在 notCreated / notUpdated 里，HTTP 与 methodResponses 照旧正常。
+ *
+ * 这是同一类坑的第二处（第一处是 VacationResponse，真机实测见过）。只要调用点写成
+ * 「await 没抛错就算成功」，用户就会看到「已发送 / 已保存」而实际什么都没发生。判据：
+ *  - create：notCreated 里有这个别名 ⇒ 失败；created 里没有这个别名 ⇒ 也算失败（没有写入证据）；
+ *  - update：notUpdated 非空 ⇒ 失败；updated 里没这个键 ⇒ 也算失败。
+ *    注意 updated 的值是 null 属于**成功**形态，所以判键在不在，不判真值。
+ */
+export function setWriteFailed(
+  res: SetLike,
+  alias: string | null | undefined,
+  mode: 'create' | 'update',
+): { failed: boolean; reason?: string } {
+  if (!alias) return { failed: false }
+  const reasonOf = (v: unknown): string | undefined => {
+    if (typeof v === 'string') return v
+    if (v && typeof v === 'object') {
+      const t = (v as { type?: unknown }).type
+      if (typeof t === 'string') return t
+    }
+    return undefined
+  }
+  if (mode === 'create') {
+    const nc = res.notCreated
+    if (nc && Object.prototype.hasOwnProperty.call(nc, alias)) {
+      return { failed: true, reason: reasonOf(nc[alias]) ?? 'notCreated' }
+    }
+    if (!res.created || !Object.prototype.hasOwnProperty.call(res.created, alias)) {
+      return { failed: true, reason: 'jmap/missing-created-entry' }
+    }
+    return { failed: false }
+  }
+  const nu = res.notUpdated
+  if (nu && Object.keys(nu).length > 0) {
+    return { failed: true, reason: reasonOf(nu[alias] ?? Object.values(nu)[0]) ?? 'notUpdated' }
+  }
+  if (!res.updated || !Object.prototype.hasOwnProperty.call(res.updated, alias)) {
+    return { failed: true, reason: 'jmap/missing-updated-entry' }
+  }
+  return { failed: false }
+}
+
+/**
  * 判定 VacationResponse/set 到底有没有写进去。
  *
  * 两条实测出来的形状，都得照办：

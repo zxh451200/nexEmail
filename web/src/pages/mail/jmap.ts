@@ -16,7 +16,7 @@
  */
 import type { Methods, Requests } from 'jmap-jam'
 import { ApiError, http } from '@/framework/request/http'
-import { setBlobTemplates, vacationSetOutcome } from './api'
+import { setBlobTemplates, setWriteFailed, vacationSetOutcome } from './api'
 import type {
   CallResult,
   Email,
@@ -412,6 +412,11 @@ export async function saveDraft(
   if (draft.updateId) body.update = { [draft.updateId]: buildDraftCreate(draft.payload) }
   if (ifInState) body.ifInState = ifInState
   const res = await callOne<SetResponseLike>(accountId, 'Email/set', body)
+  // 方法 ok 不代表草稿写进去了：失败在 notCreated/notUpdated 里。
+  // 判不出来就返回成功，界面上会是「已保存」而草稿其实根本没落盘。
+  const alias = draft.createId ?? draft.updateId ?? null
+  const bad = setWriteFailed(res, alias, draft.createId ? 'create' : 'update')
+  if (bad.failed) throw new ApiError(500, bad.reason ?? 'jmap/set-failed', 500)
   const emailId =
     draft.updateId ??
     (res.created && draft.createId ? readCreatedId(res.created[draft.createId]) : null)
@@ -465,6 +470,10 @@ export async function sendFromDraft(
     throw new ApiError(problem?.status ?? 500, problem?.type ?? 'jmap/problem', problem?.status)
   }
   const data = (submit.data ?? {}) as SetResponseLike
+  // 「已发送」不能只靠 await 没抛错：EmailSubmission/set 会把失败放进 notCreated
+  // （identity 不对、正文超限、队列拒绝……），方法与 HTTP 层都是正常的。
+  const bad = setWriteFailed(data, subCreateId, 'create')
+  if (bad.failed) throw new ApiError(500, bad.reason ?? 'jmap/set-failed', 500)
   return { submissionId: readCreatedId(data.created?.[subCreateId]), res: data }
 }
 
