@@ -113,8 +113,6 @@ export interface Email {
   sender?: EmailAddress[]
   replyTo?: EmailAddress[]
   subject?: string
-  /** 列表摘要：JMAP 服务端截断的纯文本（没有就不显示，不前端截正文） */
-  preview?: string | null
   receivedAt?: string
   sentAt?: string
   size?: number
@@ -446,8 +444,8 @@ export function roleKeyOfMailbox(mb: Mailbox): string | null {
   return role && ROLE_KEYS[role] ? ROLE_KEYS[role] : null
 }
 
-/** 邮件关键字标签与未读/标星判定在 keywords.ts（纯函数，能被 node --test 跑到） */
-export { applyKeywords, createdIdOf, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_SEEN, reasonKey, sessionHasCapability, setWriteFailed, vacationSetOutcome, type SetLike } from './keywords'
+/** 邮件关键字标签、未读/标星判定与列表摘要在 keywords.ts（纯函数，能被 node --test 跑到） */
+export { applyKeywords, createdIdOf, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_SEEN, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome, type SetLike } from './keywords'
 
 export function formatBytes(n: number | undefined | null): string {
   if (!n || n < 0) return '0 B'

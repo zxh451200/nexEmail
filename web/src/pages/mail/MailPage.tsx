@@ -16,7 +16,6 @@ import { useIsMobile } from '@/framework/hooks/use-mobile'
 import { cn } from '@/lib/utils'
 import {
   accountIdFromSession,
-  addressesText,
   applyKeywords,
   displayNameOf,
   firstUsableAccount,
@@ -28,6 +27,7 @@ import {
   roleKeyOfMailbox,
   sessionHasCapability,
   setWriteFailed,
+  snippetFrom,
   useJmapSession,
   useMailAccounts,
   type Email,
@@ -50,6 +50,7 @@ import {
   queryEmails,
   seenPatch,
   setEmailKeywords,
+  LIST_SNIPPET_BODY_BYTES,
   POLL_INTERVAL_MS,
   type KeywordsPatch,
   type SetResponseLike,
@@ -72,6 +73,13 @@ interface Filters {
 const EMPTY_FILTERS: Filters = { keyword: '', from: '', unreadOnly: false, hasAttachment: false, after: '', before: '' }
 
 const PAGE_SIZE = 30
+
+/**
+ * 摘要列的字符上限。正文前缀本身已经被 `LIST_SNIPPET_BODY_BYTES`（240 字节）截过，
+ * 这里再按字符收一次：中文约 80 字本来就在上限内，英文能凑 240 个字符、会把一行撑满，
+ * 所以这个上限只对拉丁邮件起作用。界面另有 `line-clamp-1` 兜视觉宽度。
+ */
+const LIST_SNIPPET_CHARS = 120
 
 /**
  * 移动（`Mailbox/set` 的 `updateEmails`）里到底有哪几封没落进去。
@@ -270,10 +278,21 @@ export default function MailPage() {
       }),
   })
 
+  /**
+   * 列表行数据：这一处**必须**取正文前缀，因为「摘要」列只能由正文算出来
+   * （`preview` 不是 JMAP 的 Email 属性，实测写了也不返回，见 keywords.ts 的 snippetFrom）。
+   * 上限显式传 `LIST_SNIPPET_BODY_BYTES`：不传就会落到 getEmails 给读者用的 2MB 默认值，
+   * 那等于把整页 30 封的正文全拖进来。
+   */
   const listQ = useQuery({
     queryKey: ['mail', 'list', accountId, queryQ.data?.ids, mailboxId],
     enabled: !!accountId && !!queryQ.data && queryQ.data.ids.length > 0,
-    queryFn: () => getEmails(accountId!, queryQ.data!.ids, { properties: EMAIL_LIST_PROPERTIES, fetchBodyValues: false }),
+    queryFn: () =>
+      getEmails(accountId!, queryQ.data!.ids, {
+        properties: EMAIL_LIST_PROPERTIES,
+        fetchBodyValues: true,
+        maxBodyValueBytes: LIST_SNIPPET_BODY_BYTES,
+      }),
   })
 
   const emails = useMemo(() => listQ.data ?? [], [listQ.data])
@@ -354,6 +373,10 @@ export default function MailPage() {
     const missing = openRow.allEmailIds.filter((id) => !emailById.has(id) && !threadCache[id])
     if (missing.length === 0) return
     try {
+      // 补行只要「这封存在、它的归属与时间」，不显示摘要列（列表列只读 emailById，
+      // 也就是 listQ 那一批），所以这里**保持不取正文**：`fetchBodyValues:false` 之后
+      // 服务器只回部件不回值，snippetFrom 对这种形状返回空串（有测试盯着）。
+      // 读者侧要正文是另一条路（readQ 用 EMAIL_READ_PROPS）。
       const got = await getEmails(accountId, missing, { properties: EMAIL_LIST_PROPERTIES, fetchBodyValues: false })
       setThreadCache((cache) => {
         const next = { ...cache }
@@ -441,6 +464,8 @@ export default function MailPage() {
     const missing = ids.filter((id) => !known.has(id))
     if (missing.length > 0) {
       try {
+        // 只补关键字底数：属性集合里没有正文，`fetchBodyValues:false` 再明确一次「别回正文」，
+        // 这一处跟摘要无关，不许顺手把这页的正文都拖回来。
         const got = await getEmails(accountId, missing, { properties: ['id', 'keywords'], fetchBodyValues: false })
         for (const e of got) known.set(e.id, e.keywords ?? {})
       } catch {
@@ -628,14 +653,20 @@ export default function MailPage() {
       },
     },
     {
-      key: 'preview',
+      key: 'snippet',
       title: t('mail.field.preview'),
       mobile: 'hidden',
       render: (r) => {
         const e = emailById.get(r.primaryEmailId)
-        const text = e?.preview || addressesText(e?.to)
+        // 拿不到摘要就是**空**，不再回落成收件人。
+        // 原先写的是 `e?.preview || addressesText(e?.to)`，而 `preview` 在真机上永远不存在
+        // （它不是 JMAP 的 Email 属性），结果这一列永远印的是收件人列表——界面看着「有摘要」，
+        // 内容其实来自另一个字段，正是最难被发现的一类误导。留空格子比给假内容诚实。
+        // 数据是纯文本（snippetFrom 只出纯文本），当普通字符串渲染，React 自带转义。
+        const snippet = snippetFrom(e, LIST_SNIPPET_CHARS)
+        if (!snippet) return null
         return (
-          <span className={cn('line-clamp-1', r.primaryEmailId === openEmailId ? 'text-primary' : 'text-muted-foreground')}>{text}</span>
+          <span className={cn('line-clamp-1', r.primaryEmailId === openEmailId ? 'text-primary' : 'text-muted-foreground')}>{snippet}</span>
         )
       },
     },

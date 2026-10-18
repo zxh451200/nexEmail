@@ -1,15 +1,17 @@
 /**
- * keywords.ts 的自检：JMAP 关键字键名与「挑哪个账号」的规则。
+ * keywords.ts 的自检：JMAP 关键字键名、「挑哪个账号」的规则与列表摘要。
  * 运行：cd web && node --test src/pages/mail/
  *
  * 这条闸是给真实缺陷补的：`keywords['\Flagged']` 在 JS 里等于 `keywords['Flagged']`
  * （单反斜杠转义被吃掉），而 JMAP 下发的键名是 `\Flagged`，于是标星/已回复/已转发
  * 三个标签永远不显示，而且 mock 与真后端都不会因此报错。
+ * 摘要那几条同理：`preview` 不是 JMAP 的 Email 属性，界面上「有内容」可能其实来自
+ * 收件人字段——只有纯函数测试能盯住「摘要只能从正文前缀来」这条约束。
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { applyKeywords, createdIdOf, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, REASON_KEYS, reasonKey, sessionHasCapability, setWriteFailed, vacationSetOutcome } from './keywords.ts'
+import { applyKeywords, createdIdOf, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, REASON_KEYS, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome } from './keywords.ts'
 
 const idt = (k: string) => k
 
@@ -228,4 +230,103 @@ test('写关键字必须发完整表：只发改动的那一个键会把它的�
 
   // 空底子 + 空 patch ⇒ 空表，而不是 undefined
   assert.deepEqual(applyKeywords(undefined, {}), {})
+})
+
+/* ------------------------------ 列表摘要 snippetFrom ------------------------------ */
+
+/** 只有正文部件的回包形状（列表查询走的就是这个，见 jmap.ts 的 EMAIL_LIST_PROPERTIES） */
+const textEmail = (value: string) => ({ textBody: [{ partId: 't' }], bodyValues: { t: { partId: 't', value } } }) as never
+const htmlEmail = (value: string) => ({ htmlBody: [{ partId: 'h' }], bodyValues: { h: { partId: 'h', value } } }) as never
+
+test('摘要优先取 textBody 对应部件的值，多行纯文本压成一行', () => {
+  const both = {
+    textBody: [{ partId: 't' }],
+    htmlBody: [{ partId: 'h' }],
+    bodyValues: { t: { partId: 't', value: '附件是 Q1 的排期表' }, h: { partId: 'h', value: '<p>HTML 版本</p>' } },
+  } as never
+  assert.equal(snippetFrom(both, 80), '附件是 Q1 的排期表')
+
+  // 折叠空白：正文里的换行不能把一个表格行撑成三行
+  assert.equal(snippetFrom(textEmail('张伟你好，\n\n  附件是排期表。\n—— 晓玲'), 80), '张伟你好， 附件是排期表。 —— 晓玲')
+
+  // 第一个部件的值被 maxBodyValueBytes 截到 0 字节 ⇒ 往后找一个有内容的部件，而不是直接放弃
+  const twoParts = { textBody: [{ partId: 'a' }, { partId: 'b' }], bodyValues: { a: { partId: 'a', value: '' }, b: { partId: 'b', value: '第二条部件' } } } as never
+  assert.equal(snippetFrom(twoParts, 80), '第二条部件')
+
+  // text 只有空白时也不许挡住 html 兜底
+  const blankText = {
+    textBody: [{ partId: 't' }],
+    htmlBody: [{ partId: 'h' }],
+    bodyValues: { t: { partId: 't', value: '  \n ' }, h: { partId: 'h', value: '<b>只有 html 有内容</b>' } },
+  } as never
+  assert.equal(snippetFrom(blankText, 80), '只有 html 有内容')
+})
+
+test('只有 html 的邮件：去标签后是当前缀，交出去的必须是纯文本', () => {
+  assert.equal(
+    snippetFrom(htmlEmail('<h2>Monthly report</h2><p>Your <span style="color:red">server</span> ran</p>'), 80),
+    'Monthly report Your server ran',
+  )
+  // 标签要换成空格而不是删掉，否则两段粘成一个词（「甲乙」读起来像人名）
+  assert.equal(snippetFrom(htmlEmail('<p>甲</p><p>乙</p>'), 80), '甲 乙')
+
+  // script/style 整块删：只剥标签会把里面的代码变成「看起来像正文」的文字
+  const dirty = snippetFrom(htmlEmail('<style>a{color:red}</style><script>fetch("https://evil.example/x")</script><p>正文</p>'), 80)
+  assert.equal(dirty, '正文')
+
+  // 实体必须在剥标签**之后**解：`&lt;p&gt;` 是正文里的文字，不是结构
+  assert.equal(snippetFrom(htmlEmail('A &amp; B &#26376; &lt;p&gt;不是标签&lt;/p&gt;'), 80), 'A & B 月 <p>不是标签</p>')
+
+  // 闸：结果里不许残留容器标签——界面是按纯文本渲染的，漏出标签就是漏出 HTML
+  const out = snippetFrom(htmlEmail('<div><p>纯文本</p><br/><span>而已</span></div>'), 80)
+  assert.equal(out, '纯文本 而已')
+  assert.ok(!/<\/?(div|p|span|script|style)\b/i.test(out), `摘要里残留 HTML 标签：${out}`)
+})
+
+test('拿不到值就是空串：摘要绝不从别的字段编内容', () => {
+  // 真机常见形状：请求了部件但 fetchBodyValues=false ⇒ 部件在、值不在（expandThread 走的就是这条）
+  assert.equal(snippetFrom({ textBody: [{ partId: 't' }], htmlBody: [{ partId: 'h' }], bodyValues: {} } as never, 80), '')
+  assert.equal(snippetFrom({ textBody: [{ partId: 't' }], bodyValues: undefined } as never, 80), '')
+  assert.equal(snippetFrom({ textBody: [{ partId: 't' }] } as never, 80), '')
+
+  // 空串 / 只有空白（值被截到 0 字节就是这一种）
+  assert.equal(snippetFrom(textEmail(''), 80), '')
+  assert.equal(snippetFrom(textEmail('   \n\t '), 80), '')
+  // partId 在 bodyValues 里查无此键（服务器换了部件编号 / 只回了外层）
+  assert.equal(snippetFrom({ textBody: [{ partId: 'ghost' }], bodyValues: { real: { partId: 'real', value: '不该出现' } } } as never, 80), '')
+  // partId 是服务器给的不透明字符串：撞上继承键不许把原型上的东西读成正文
+  assert.equal(snippetFrom({ textBody: [{ partId: 'constructor' }], bodyValues: {} } as never, 80), '')
+  // 这条才真正盯住「按键判定」：原型上恰好有同名键且带 value 时，直接 `values[partId]` 会读出内容
+  const inherited = Object.create({ constructor: { partId: 'constructor', value: '不该出现' } })
+  assert.equal(snippetFrom({ textBody: [{ partId: 'constructor' }], bodyValues: inherited } as never, 80), '')
+  // 外层 multipart 的 partId 是 null；`bodyValues['']` 那种脏键也不算值
+  assert.equal(snippetFrom({ textBody: [{ partId: null }], bodyValues: { '': { partId: '', value: '不该出现' } } } as never, 80), '')
+  // 值不是字符串（别的实现回成对象 / 缺 value）
+  assert.equal(snippetFrom({ textBody: [{ partId: 't' }], bodyValues: { t: { partId: 't', value: undefined } } } as never, 80), '')
+  assert.equal(snippetFrom({ textBody: [{ partId: 't' }], bodyValues: { t: { partId: 't' } } } as never, 80), '')
+  // 整封没有正文、根本没有这封邮件
+  assert.equal(snippetFrom({ id: 'e1', subject: '只有主题' } as never, 80), '')
+  assert.equal(snippetFrom(undefined, 80), '')
+  assert.equal(snippetFrom(null, 80), '')
+  // 靶子：以前界面写的是 `preview || addressesText(to)`，没摘要时把收件人印在摘要列里。
+  // 关键字（含服务器存的 `$seen` 与规范的 `\Seen` 两种名字）更不是正文来源。
+  assert.equal(snippetFrom({ keywords: { $seen: true }, to: [{ email: 'a@x.test' }] } as never, 80), '')
+  assert.equal(snippetFrom({ keywords: { '\\Seen': false }, from: [{ email: 'b@x.test' }] } as never, 80), '')
+})
+
+test('maxChars 按字符（码点）截断，上限只管截不管顺序', () => {
+  const cn = textEmail('一二三四五六七八九十')
+  assert.equal(snippetFrom(cn, 5), '一二三四五')
+  assert.equal(snippetFrom(cn, 20), '一二三四五六七八九十')
+  // 口径是码点：slice(0, 2) 按 UTF-16 切只会给出一个 emoji
+  assert.equal(snippetFrom(textEmail('😀😀😀'), 2), '😀😀')
+  // 截断发生在折叠空白之后：前导空白不许吃掉预算
+  assert.equal(snippetFrom(textEmail('  甲\n\n乙   丙  丁  '), 5), '甲 乙 丙')
+  // 0 / 负数 / NaN ⇒ 空串；Infinity ⇒ 不限量
+  assert.equal(snippetFrom(cn, 0), '')
+  assert.equal(snippetFrom(cn, -5), '')
+  assert.equal(snippetFrom(cn, Number.NaN), '')
+  assert.equal(snippetFrom(cn, Number.POSITIVE_INFINITY), '一二三四五六七八九十')
+  // html 兜底同样受 maxChars 约束（正文部件可能整封都没被服务器截断）
+  assert.equal(snippetFrom(htmlEmail('<p>一二三四五六七八九十</p>'), 4), '一二三四')
 })

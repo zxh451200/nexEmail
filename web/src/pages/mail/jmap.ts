@@ -209,7 +209,27 @@ export async function callOne<T = Record<string, unknown>>(
 /* ------------------------------------------------------------------ */
 
 const MAILBOX_PROPS = ['id', 'name', 'parentId', 'role', 'sortOrder', 'totalEmails', 'unreadEmails', 'totalThreads', 'unreadThreads', 'myRights', 'isSubscribed'] as const
-const EMAIL_LIST_PROPS = ['id', 'threadId', 'subject', 'from', 'to', 'receivedAt', 'sentAt', 'size', 'keywords', 'mailboxIds', 'preview'] as const
+/**
+ * 列表行的属性集合。
+ *
+ * 这里**带着正文三件套**（`textBody` / `htmlBody` / `bodyValues`），是有意付的代价：
+ * 摘要只能由正文前缀算出来（keywords.ts 的 `snippetFrom`），而 `preview` 根本不是
+ * JMAP 的 Email 属性——实测把它写进 properties 会被按规范静默忽略，响应里没有这个键，
+ * 于是「摘要」列永远空白。除了请求正文，规范里没有第二条能拿到前缀的路。
+ * 前缀的长度由 `LIST_SNIPPET_BODY_BYTES` 约束，不是把整封邮件拖进列表。
+ */
+const EMAIL_LIST_PROPS = [
+  'id', 'threadId', 'subject', 'from', 'to', 'receivedAt', 'sentAt', 'size', 'keywords', 'mailboxIds',
+  'textBody', 'htmlBody', 'bodyValues',
+] as const
+/**
+ * 列表摘要要的正文前缀上限（**每封邮件、每个正文部件的字节数**，JMAP 的
+ * `maxBodyValueBytes` 就是这个语义）。取 240 字节：中文约 80 字、英文约 240 字符，
+ * 够填满一行摘要，又让一页 30 封最多带 7.2KB 正文回来。
+ * 调用点必须显式传它——这个值一旦依赖默认值，就会退回「读者用的 2MB」那种把整封邮件
+ * 塞进列表的写法（默认值见 getEmails）。
+ */
+export const LIST_SNIPPET_BODY_BYTES = 240
 const EMAIL_READ_PROPS = [
   'id', 'threadId', 'mailboxIds', 'messageId', 'inReplyTo', 'references',
   'from', 'to', 'cc', 'bcc', 'sender', 'replyTo', 'subject', 'receivedAt', 'sentAt',

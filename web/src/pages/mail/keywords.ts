@@ -5,7 +5,7 @@
  * 请求封装，node 环境解析不了那条依赖链，纯函数留在里面等于没有闸。
  * 运行：cd web && node --test src/pages/mail/
  */
-import type { Email, JmapSession, Keywords, MailAccountItem } from './api.ts'
+import type { BodyValue, Email, EmailBodyPart, JmapSession, Keywords, MailAccountItem } from './api.ts'
 
 /** JMAP 的关键字键名带反斜杠（`\Seen`）。这里集中一处常量，避免各处手写转义各写各的。 */
 export const KW_SEEN = '\\Seen'
@@ -89,6 +89,106 @@ export function keywordsLabel(keywords: Keywords | undefined, t: (key: string) =
   if (hasKeyword(keywords, KW_FORWARDED)) out.push(t('mail.tag.forwarded'))
   if (keywords[KW_JUNK]) out.push(t('mail.tag.junk'))
   return out
+}
+
+/**
+ * 列表摘要（邮件列表「摘要」列唯一的数据来源）。
+ *
+ * 为什么必须从正文算：`preview` **不是 JMAP 的 Email 属性**，实测（Stalwart 0.16.26）
+ * `Email/get.properties` 里带 `preview` 会被按规范静默忽略——响应里连这个键都没有，
+ * 界面上那一列于是永远是空的。规范里唯一能拿到正文前缀的路是**真的请求正文部件**
+ * （`textBody` / `htmlBody` + `bodyValues`，配合 `maxBodyValueBytes` 让服务器截断），
+ * 见 jmap.ts 的 `EMAIL_LIST_PROPERTIES` 与 `LIST_SNIPPET_BODY_BYTES`。
+ *
+ * 三条硬约束：
+ *  - 只产出**纯文本**。html 兜底走的是「去标签 + 解实体」，绝不把 HTML 字符串交出去，
+ *    调用点把它当普通字符串渲染（React 自带转义），所以这一列不可能变成 XSS 面。
+ *  - 拿不到就返回空串，不许拿别的字段（收件人、主题）冒充正文。
+ *  - 对「部件在但值拿不到」全部容错：`fetchBodyValues:false` 的回包、值被
+ *    `maxBodyValueBytes` 截到 0 字节、`partId` 在 `bodyValues` 里查无此键、
+ *    外层 multipart 的 `partId` 是 null —— 每一种都只是「这个部件没有文本」，
+ *    继续找下一个，最终没有就是空串。
+ *
+ * `maxChars` 口径是**字符数**（码点），不是字节：按 UTF-16 长度切会把 emoji 切成半个，
+ * 按字节切会把汉字切成半个。0 / 负数 / NaN 给空串（宁可不显示也不给整段），
+ * `Infinity` 视为不限量。
+ */
+export function snippetFrom(email: Email | null | undefined, maxChars: number): string {
+  if (!email) return ''
+  // `!(maxChars > 0)` 而不是 `maxChars <= 0`：NaN 走前面那条（NaN 的任何比较都是 false），
+  // Infinity 则合法地表示「不截」。
+  if (!(maxChars > 0)) return ''
+  const limit = Math.floor(maxChars)
+  const text = firstBodyValue(email.textBody, email.bodyValues)
+  if (text) return clip(collapseSpace(text), limit)
+  // 只有 html 的邮件（绝大多数营销信）：去掉标签后当前缀
+  const html = firstBodyValue(email.htmlBody, email.bodyValues)
+  if (html) return clip(collapseSpace(decodeEntities(stripHtmlMarkup(html))), limit)
+  return ''
+}
+
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'",
+  num: '#', bull: '•', middot: '·', mdash: '—', ndash: '–', hellip: '…', copy: '©', trade: '™',
+}
+
+/** `bodyValues` 的键是 partId；取第一个真的带非空白文本的部件值。 */
+function firstBodyValue(parts: EmailBodyPart[] | undefined, values: Record<string, BodyValue> | undefined): string {
+  if (!Array.isArray(parts) || parts.length === 0) return ''
+  if (!values || typeof values !== 'object') return ''
+  for (const part of parts) {
+    const partId = typeof part?.partId === 'string' ? part.partId : ''
+    if (!partId) continue
+    // 按键判定而不是 `values[partId]` 直接取值：JMAP 的 partId 是服务器给的不透明字符串，
+    // 撞上 `constructor` / `__proto__` 这类继承键时不能把原型上的东西当正文读出来。
+    if (!Object.prototype.hasOwnProperty.call(values, partId)) continue
+    const value = values[partId]?.value
+    if (typeof value !== 'string') continue
+    // 只有空白的值不算内容：正文被 maxBodyValueBytes 截到 0 字节时就是这个形状
+    if (value.trim() === '') continue
+    return value
+  }
+  return ''
+}
+
+/** 删掉标签与注释；标签换成空格而不是删掉——`<p>甲</p><p>乙</p>` 压成空串会粘成「甲乙」。 */
+function stripHtmlMarkup(html: string): string {
+  return html
+    // script/style 必须整块删：只剥标签会把里面的代码变成「看起来像正文」的文字
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+    .replace(/<[^>]*>/g, ' ')
+}
+
+/**
+ * 解实体放在**剥标签之后**：`&lt;p&gt;` 先解成 `<p>` 就会被下一步当成标签吃掉，
+ * 顺序反了摘要里会少内容。未知实体原样留着（宁可露出 `&copy;` 也不编内容）。
+ */
+function decodeEntities(text: string): string {
+  return text.replace(/&(#[xX][0-9a-fA-F]+|#\d+|[a-zA-Z][a-zA-Z0-9]*);/g, (whole, body: string) => {
+    if (body[0] === '#') {
+      const hex = body[1] === 'x' || body[1] === 'X'
+      const code = Number.parseInt(hex ? body.slice(2) : body.slice(1), hex ? 16 : 10)
+      if (!Number.isFinite(code) || code < 0 || code > 0x10fffd) return ''
+      try {
+        return String.fromCodePoint(code)
+      } catch {
+        return ''
+      }
+    }
+    const key = body.toLowerCase()
+    return Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, key) ? NAMED_ENTITIES[key] : whole
+  })
+}
+
+/** 表格一行放得下：纯文本部件里的换行与连续空白压成一个空格。 */
+function collapseSpace(value: string): string {
+  return value.replace(/\s+/g, ' ').trim()
+}
+
+function clip(value: string, maxChars: number): string {
+  const chars = Array.from(value)
+  return chars.length <= maxChars ? value : chars.slice(0, maxChars).join('')
 }
 
 /**
