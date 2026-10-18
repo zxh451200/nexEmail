@@ -108,7 +108,7 @@ func (module) Register(r *gin.RouterGroup, d *core.Deps) {
 	r.POST("/mail/blob/:accountId", core.Perm("mail:use"), lim, h.Upload)
 	r.GET("/mail/blob/:accountId/:blobId", core.Perm("mail:view"), lim, h.Download)
 
-	r.GET("/mail/accounts", core.Perm("mail:view"), func(c *gin.Context) {
+	r.GET("/mail/accounts", core.Perm("mail:view"), lim, func(c *gin.Context) {
 		cl := auth.ClaimsFrom(c)
 		if cl == nil || cl.UserID == 0 {
 			response.Fail(c, response.Unauthorized("error.unauthorized"))
