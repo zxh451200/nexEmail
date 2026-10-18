@@ -108,6 +108,8 @@ Sieve 可视化规则编辑器、日历、JMAP Contacts（收件人补全走 `GE
 
 社区版 Stalwart 的 `Tenant` 对象、Dashboard、告警、投递历史（Message delivery history）属 SELv2 付费面，因此：租户=Stalwart 域；**后台看不到投递队列**，排错需读 Stalwart 自身日志。
 
+**休假回复（`VacationResponse/get|set`）没在真机上验过**：它是 JMAP 的**可选**能力，而本地那台 0.16.26 实例当初没有探测这一条。界面因此按 session 的 `capabilities` 门控（`urn:ietf:params:jmap:vacationresponse` 不在就不给出入口），而不是无条件承诺一个可能报 "Unknown capability" 的功能。联调时值得顺手确认上游到底 advertise 不 advertise。
+
 ## 起一个 Stalwart 供联调（示例，不是交付物）
 
 镜像与版本按 `v0.16` 锁；端口按你的实际网络裁剪。**这些命令请你在自己的机器/服务器上执行——我不会替谁装东西或连 SSH。**

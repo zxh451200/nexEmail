@@ -445,7 +445,7 @@ export function roleKeyOfMailbox(mb: Mailbox): string | null {
 }
 
 /** 邮件关键字标签与未读/标星判定在 keywords.ts（纯函数，能被 node --test 跑到） */
-export { firstUsableAccount, isFlagged, isUnread, keywordsLabel } from './keywords'
+export { firstUsableAccount, isFlagged, isUnread, keywordsLabel, sessionHasCapability } from './keywords'
 
 export function formatBytes(n: number | undefined | null): string {
   if (!n || n < 0) return '0 B'

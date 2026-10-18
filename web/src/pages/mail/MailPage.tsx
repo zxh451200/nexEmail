@@ -24,6 +24,7 @@ import {
   isFlagged,
   isUnread,
   roleKeyOfMailbox,
+  sessionHasCapability,
   useJmapSession,
   useMailAccounts,
   type Email,
@@ -34,6 +35,7 @@ import {
   EMAIL_LIST_PROPERTIES,
   destroyEmails,
   getIdentities,
+  CAP_VACATION,
   emailChanges,
   flaggedPatch,
   getMailboxes,
@@ -146,6 +148,9 @@ export default function MailPage() {
     () => accountIdFromSession(session.data, account?.stalwartAccountId),
     [session.data, account],
   )
+  // 休假回复是 JMAP 的**可选**能力：上游没在 session 里 advertise 就不要给出入口，
+  // 否则点开只会拿到一条 "Unknown capability"，等于在界面上承诺了一个不存在的功能。
+  const oooSupported = useMemo(() => sessionHasCapability(session.data, CAP_VACATION), [session.data])
 
   const [mailboxId, setMailboxId] = useState<Id | null>(null)
   const [page, setPage] = useState(1)
@@ -659,9 +664,11 @@ export default function MailPage() {
           {t('mail.action.compose')}
         </Button>
       </Can>
-      <Button type="button" variant="outline" onClick={() => setOooOpen(true)}>
-        {t('mail.ooo.title')}
-      </Button>
+      {oooSupported ? (
+        <Button type="button" variant="outline" onClick={() => setOooOpen(true)}>
+          {t('mail.ooo.title')}
+        </Button>
+      ) : null}
       {selected.length > 0 ? (
         <Button type="button" variant="ghost" onClick={() => setSelected([])}>
           <X className="me-1 h-4 w-4" aria-hidden="true" />

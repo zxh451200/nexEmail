@@ -1,11 +1,11 @@
 /**
- * 邮箱列表页的纯函数（关键字标签、未读判定、挑账号）。
+ * 邮箱页的纯函数（关键字标签、未读判定、挑账号、能力判定）。
  *
  * 单独成文件是为了能被 `node --test` 直接跑到：api.ts 里夹着 react-query 与 `@/framework` 的
  * 请求封装，node 环境解析不了那条依赖链，纯函数留在里面等于没有闸。
  * 运行：cd web && node --test src/pages/mail/
  */
-import type { Email, Keywords, MailAccountItem } from './api.ts'
+import type { Email, JmapSession, Keywords, MailAccountItem } from './api.ts'
 
 /** JMAP 的关键字键名带反斜杠（`\Seen`）。这里集中一处常量，避免各处手写转义各写各的。 */
 export const KW_SEEN = '\\Seen'
@@ -39,4 +39,15 @@ export function keywordsLabel(keywords: Keywords | undefined, t: (key: string) =
  */
 export function firstUsableAccount(list: MailAccountItem[] | undefined): MailAccountItem | undefined {
   return list?.find((a) => a.provisioned && a.stalwartAccountId !== '')
+}
+
+/**
+ * 服务端是否真的 advertise 某个 JMAP 能力。
+ * 能力名要**精确匹配**（`urn:ietf:params:jmap:vacationresponse` 这类），
+ * 大小写按 JMAP 的 URI 规则原样比较，不做前缀判断——前缀会把
+ * `urn:ietf:params:jmap:mail` 也算成 `urn:ietf:params:jmap:mail-xxx`。
+ */
+export function sessionHasCapability(session: JmapSession | undefined, cap: string): boolean {
+  if (!session || !cap) return false
+  return Object.prototype.hasOwnProperty.call(session.capabilities ?? {}, cap)
 }

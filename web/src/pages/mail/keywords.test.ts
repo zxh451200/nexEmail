@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { firstUsableAccount, isFlagged, isUnread, keywordsLabel } from './keywords.ts'
+import { firstUsableAccount, isFlagged, isUnread, keywordsLabel, sessionHasCapability } from './keywords.ts'
 
 const idt = (k: string) => k
 
@@ -29,6 +29,16 @@ test('未读与标星判定只看 \\Seen / \\Flagged 两个真键', () => {
   assert.equal(isUnread(undefined), false)
   assert.equal(isFlagged({ keywords: { '\\Flagged': true } } as never), true)
   assert.equal(isFlagged({ keywords: { '\\Flagged': false } } as never), false)
+})
+
+test('能力判定按精确键名，不做前缀匹配', () => {
+  const s = (caps: Record<string, unknown>) => ({ capabilities: caps } as never)
+  assert.equal(sessionHasCapability(s({ 'urn:ietf:params:jmap:vacationresponse': {} }), 'urn:ietf:params:jmap:vacationresponse'), true)
+  assert.equal(sessionHasCapability(s({ 'urn:ietf:params:jmap:mail': {} }), 'urn:ietf:params:jmap:vacationresponse'), false)
+  // 前缀陷阱：只有 :mail 时不能算支持 :mail-xxx
+  assert.equal(sessionHasCapability(s({ 'urn:ietf:params:jmap:mail': {} }), 'urn:ietf:params:jmap:mail-extended'), false)
+  assert.equal(sessionHasCapability(undefined, 'urn:ietf:params:jmap:mail'), false)
+  assert.equal(sessionHasCapability(s({ 'urn:ietf:params:jmap:mail': {} }), ''), false)
 })
 
 test('firstUsableAccount 跳过没开通的行，不看列表第一位', () => {
