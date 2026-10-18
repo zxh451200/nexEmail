@@ -16,6 +16,9 @@ var (
 	ErrNoAccount   = errors.New("mail: request carries no account")
 	ErrNotOwned    = errors.New("mail: account does not belong to this user")
 	ErrAdminMethod = errors.New("mail: management methods are not reachable from the proxy")
+	// ErrNoMailbox 是当前登录账号名下没有可用邮箱。这条可以照实告诉用户：
+	// 说的是他自己，不涉及「某个账号是否存在」，所以不需要与其它 403 混成一句笼统话。
+	ErrNoMailbox = errors.New("mail: no mailbox bound to this user")
 	// ErrPushDisabled：推送订阅会让上游去访问请求里给的 URL，一期不下发也不接受这个能力。
 	ErrPushDisabled = errors.New("mail: push subscriptions are disabled")
 )
