@@ -360,6 +360,9 @@ let emailState = nextState()
 const strip = (e: MockEmail, props: string[]): Record<string, unknown> => {
   const out: Record<string, unknown> = {}
   for (const p of props) {
+    // 注意：`preview` **不是 JMAP 的 Email 属性**，实测 Stalwart 对请求里的 `preview`
+    // 什么都不返回（未知 properties 按规范被忽略）。这一行是 mock 自己造的，只为让开发期
+    // 看得到摘要；真机上这一列是空的。别把它当成「服务器会给摘要」的依据。
     if (p === 'preview') out.preview = (e._textValue ?? '').slice(0, 160)
     else if (p in e) out[p] = (e as unknown as Record<string, unknown>)[p]
   }
