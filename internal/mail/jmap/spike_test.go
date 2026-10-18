@@ -65,6 +65,11 @@ func TestSpikeAgainstRealStalwart(t *testing.T) {
 	if strings.Contains(resp, "unknownMethod") || strings.Contains(resp, "Unknown capability") {
 		t.Fatalf("JMAP 方法面与规范不符：%s", truncate(resp))
 	}
+	// 只看方法名对不对不够：accountId 错、被拒鉴权都会以 MethodError 的形式**正常返回 200**，
+	// 那时上面的检查全过，闸门却什么都没验到。所以错误响应本身要判红。
+	if strings.Contains(resp, `"type":"error"`) || strings.Contains(strings.ToLower(resp), "notfound") {
+		t.Fatalf("Mailbox/Email 查询其实失败了（多半是 SPIKE_ACCOUNT 不属于这把凭据）：%s", truncate(resp))
+	}
 	t.Logf("Mailbox/Email 查询通过：%s", truncate(resp))
 
 	// 3. 数据面绝不能碰到管理面对象（这条走真实 ParseRequest 逻辑，由上面的信封代理保证）。
