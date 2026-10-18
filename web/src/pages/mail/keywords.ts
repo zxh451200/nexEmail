@@ -42,20 +42,33 @@ export function hasKeyword(keywords: Keywords | undefined, canonical: string): b
  * RFC 8621 说的增量合并——只发 `{"\\Seen":true}` 会把 `$flagged` 等其余关键字一并抹掉，
  * 用户点「标为已读」就顺手取消了标星。这里以当前表为底，按 patch 增删，并把服务器存过的
  * `$xxx` 归一回 `\Xxx`（同一个标记不许两种名字并存），未知关键字原样保留。
+ *
+ * 第二件事：**被取消的关键字要显式发 false，不能靠省略**。省略在替换语义下确实是删掉，
+ * 但在规范描述的合并语义下含义正好相反（等于「保持原样」）——那样一来，只要上游哪天
+ * 回归规范，取消标星/取消已读就会变成「点了没反应」，而我们自己的测试全是绿的。
+ * 显式 false 在两种语义下都是删除，所以这张表对两种服务器行为都安全。
  */
 export function applyKeywords(current: Keywords | undefined, patch: Record<string, boolean | null>): Record<string, boolean> {
   const storedToCanonical = new Map<string, string>()
   for (const [canonical, stored] of Object.entries(KW_STORED_FORM)) storedToCanonical.set(stored, canonical)
-  const out: Record<string, boolean> = {}
+  const normalize = (name: string) => storedToCanonical.get(name) ?? name
+
+  const desired: Record<string, boolean> = {}
   for (const [name, on] of Object.entries(current ?? {})) {
-    if (on !== true) continue
-    out[storedToCanonical.get(name) ?? name] = true
+    // 实测服务器每个标记只回一种名字。万一两种同时出现且互相矛盾，以 true 为准：
+    // 把「已标星/已读」多显示一个比少显示一个安全，界面上也不会因此丢数据。
+    if (on === true) desired[normalize(name)] = true
   }
   for (const [name, on] of Object.entries(patch)) {
-    const canonical = storedToCanonical.get(name) ?? name
-    if (on === true) out[canonical] = true
-    else delete out[canonical]
+    const canonical = normalize(name)
+    if (on === true) desired[canonical] = true
+    else delete desired[canonical]
   }
+
+  // 底表里出现过的每个名字都要有交代：留下的发 true，删掉的发 false
+  const names = new Set([...Object.keys(desired), ...Object.keys(current ?? {}).map(normalize), ...Object.keys(patch).map(normalize)])
+  const out: Record<string, boolean> = {}
+  for (const name of names) out[name] = desired[name] === true
   return out
 }
 

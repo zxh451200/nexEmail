@@ -273,7 +273,10 @@ export async function getEmails(
       ids,
       properties: [...(opts?.properties ?? EMAIL_READ_PROPS)],
       fetchBodyValues: opts?.fetchBodyValues !== false,
-      maxBodyValueBytes: opts?.maxBodyValueBytes ?? 0,
+      // 以前这里默认 0，而 0 的语义是「每个正文部件最多回 0 字节」——等于一边要求带正文、
+      // 一边把正文清空。读者走的就是这个默认值，所以在任何按规范实现的服务器上都是空白正文。
+      // 上限取 2MB：比代理侧单个附件（25MB）小得多，够用又不会把整封大邮件一次性拖进内存。
+      maxBodyValueBytes: opts?.maxBodyValueBytes ?? 2 << 20,
     },
     opts,
   )

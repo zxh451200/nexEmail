@@ -196,23 +196,32 @@ test('写关键字必须发完整表：只发改动的那一个键会把它的�
   const current = { $seen: true, $flagged: true, $custom: true }
 
   const seenOnly = applyKeywords(current, { [KW_SEEN]: false })
-  // 取消已读：标星与自定义关键字必须原样还在
-  assert.deepEqual(seenOnly, { [KW_FLAGGED]: true, $custom: true })
+  // 取消已读：标星与自定义关键字必须原样还在，而 \Seen 要**显式发 false**
+  assert.deepEqual(seenOnly, { [KW_SEEN]: false, [KW_FLAGGED]: true, $custom: true })
   // 反向的靶子：如果实现退化成「直接发 patch」，标星就没了——这条会红
   assert.equal(seenOnly[KW_FLAGGED], true)
 
   const unflag = applyKeywords(current, { [KW_FLAGGED]: false })
-  assert.deepEqual(unflag, { [KW_SEEN]: true, $custom: true })
+  assert.deepEqual(unflag, { [KW_SEEN]: true, [KW_FLAGGED]: false, $custom: true })
 
   // 加标星时不能顺手把已读抹掉
   assert.deepEqual(applyKeywords({ $seen: true }, { [KW_FLAGGED]: true }), { [KW_SEEN]: true, [KW_FLAGGED]: true })
 
-  // $xxx 归一回 \Xxx：同一个标记不许两种名字并存，否则下次替换会漏一个
-  const normalized = applyKeywords({ $seen: true, [KW_SEEN]: false }, { [KW_FLAGGED]: true })
-  assert.deepEqual(normalized, { [KW_SEEN]: true, [KW_FLAGGED]: true })
+  // 删除必须显式发 false，不能靠省略：省略在替换语义下是删，在规范合并语义下是「保持原样」，
+  // 含义正好相反。只发 true 的表等于把正确性押在厂商实现不走规范这条偏路上。
+  const removalIsExplicit = applyKeywords({ $seen: true, $flagged: true }, { [KW_SEEN]: false })
+  assert.equal(removalIsExplicit[KW_SEEN], false, '被取消的关键字必须以 false 出现在表里')
+  assert.ok(KW_SEEN in removalIsExplicit, '不许用「省略键」表达删除')
+
+  // $xxx 归一回 \Xxx：同一个标记不许两种名字并存，否则下次替换会漏一个。
+  // 底表里当前是 off 的关键字也要以 false 留名（实测服务器不会同返回两种名字，
+  // 真同时出现且矛盾时以 true 为准——多显示一个已读比少显示一个安全）。
+  const normalized = applyKeywords({ $seen: true, $flagged: false, Important: false, $custom: true }, { [KW_FLAGGED]: true })
+  assert.deepEqual(normalized, { [KW_SEEN]: true, [KW_FLAGGED]: true, $custom: true, Important: false })
+  assert.ok(!('$seen' in normalized) && !('$flagged' in normalized), '输出里不许再出现 $xxx 形式的系统关键字')
 
   // patch 里用服务器名也认（调用方可能把读到的键名直接传回来）
-  assert.deepEqual(applyKeywords({ $flagged: true }, { $seen: false }), { [KW_FLAGGED]: true })
+  assert.deepEqual(applyKeywords({ $flagged: true }, { $seen: false }), { [KW_FLAGGED]: true, [KW_SEEN]: false })
 
   // 未知关键字原样保留，大小写不动：$JmapDraft 不是系统关键字，归一会把它弄丢
   assert.deepEqual(applyKeywords({ $JmapDraft: true, Important: true }, { [KW_SEEN]: true }), { $JmapDraft: true, Important: true, [KW_SEEN]: true })

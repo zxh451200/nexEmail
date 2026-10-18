@@ -469,6 +469,20 @@ function dispatch(method: string, args: Record<string, unknown>): Record<string,
         }
         const obj = props.length ? strip(e, props) : strip(e, Object.keys(e).filter((k) => !k.startsWith('_')))
         if (!wantBody) delete obj.bodyValues
+        else if (typeof args.maxBodyValueBytes === 'number') {
+          // 真机语义：`maxBodyValueBytes` 是「每个正文部件最多回这么多字节」，给 0 就是什么都不回。
+          // mock 原先完全不理这个参数，于是「读者拿不到正文」这一类错在开发态根本看不见
+          // （客户端默认就发过 0，见 jmap.ts 的 getEmails）。
+          const cap = Math.max(0, Math.floor(args.maxBodyValueBytes))
+          const bv = obj.bodyValues as Record<string, { partId?: string; value?: string }> | undefined
+          if (bv) {
+            const enc = new TextEncoder()
+            const dec = new TextDecoder('utf-8', { fatal: false })
+            const cut: Record<string, { partId?: string; value: string }> = {}
+            for (const [k, v] of Object.entries(bv)) cut[k] = { ...v, value: dec.decode(enc.encode(v.value ?? '').slice(0, cap)) }
+            obj.bodyValues = cut
+          }
+        }
         list.push(obj)
       }
       return { accountId, using: args.using ?? [], state: emailState, list, notFound }
