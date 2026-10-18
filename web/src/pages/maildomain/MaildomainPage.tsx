@@ -9,9 +9,13 @@ import { FilterBar } from '@/framework/components/FilterBar'
 import { PageContainer, PageHeader } from '@/framework/components/PageHeader'
 import { Button } from '@/framework/ui/button'
 import { Input } from '@/framework/ui/input'
+import { cn } from '@/lib/utils'
 import { useDeleteMaildomains, useMaildomainList, type Maildomain, type MaildomainQuery } from './api'
 import { MaildomainCheckDialog } from './MaildomainCheckDialog'
 import { MaildomainFormDialog } from './MaildomainFormDialog'
+
+/** 手机上行内操作至少 44px 见方；桌面（md 以上）回到框架默认尺寸。 */
+const TOUCH = 'min-h-11 min-w-11 md:min-h-0 md:min-w-0'
 
 function fmt(v: string | null, lang: string, withTime: boolean) {
   if (!v) return ''
@@ -141,7 +145,7 @@ export default function MaildomainPage() {
         selection={{ selected, onChange: setSelected }}
         batchActions={(ids) => (
           <Can perm="maildomain:delete">
-            <Button variant="destructive" size="sm" onClick={() => onDelete(ids)}>
+            <Button variant="destructive" size="sm" className={TOUCH} onClick={() => onDelete(ids)}>
               <Trash2 aria-hidden="true" />
               {t('common.delete')}
             </Button>
@@ -154,7 +158,7 @@ export default function MaildomainPage() {
               <Button
                 variant="outline"
                 size="sm"
-                className="gap-1 min-h-11 md:min-h-0"
+                className={cn(TOUCH, 'gap-1')}
                 onClick={() => {
                   setCheckRow(r)
                   setCheckOpen(true)
@@ -162,15 +166,29 @@ export default function MaildomainPage() {
               >
                 <ShieldCheck aria-hidden="true" />
                 {t('maildomain.action.check')}
+                {/* 每行都叫「体检」，屏幕阅读器要能听出查的是哪个域名 */}
+                <span className="sr-only">{r.domain}</span>
               </Button>
             </Can>
             <Can perm="maildomain:edit">
-              <Button variant="ghost" size="icon" aria-label={t('common.edit')} onClick={() => openForm(r)}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className={TOUCH}
+                aria-label={t('maildomain.a11y.editRow', { domain: r.domain })}
+                onClick={() => openForm(r)}
+              >
                 <Pencil aria-hidden="true" />
               </Button>
             </Can>
             <Can perm="maildomain:delete">
-              <Button variant="ghost" size="icon" className="text-destructive" aria-label={t('common.delete')} onClick={() => onDelete([r.id])}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className={cn(TOUCH, 'text-destructive')}
+                aria-label={t('maildomain.a11y.deleteRow', { domain: r.domain })}
+                onClick={() => onDelete([r.id])}
+              >
                 <Trash2 aria-hidden="true" />
               </Button>
             </Can>

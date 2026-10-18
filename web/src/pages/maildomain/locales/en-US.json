@@ -9,6 +9,10 @@
       "edit": "Edit domain",
       "check": "Check"
     },
+    "a11y": {
+      "editRow": "Edit {{domain}}",
+      "deleteRow": "Delete {{domain}}"
+    },
     "check": {
       "title": "Domain health check",
       "dkimSelector": "DKIM selector",
@@ -22,6 +26,7 @@
       "history": "These are the previously stored results; nothing was re-queried yet.",
       "retry": "Retry",
       "failed": "The check did not finish. Please retry later.",
+      "announceResult": "Check finished: {{total}} items, {{passed}} passed, {{missing}} missing or wrong.",
       "failedTitle": "Check failed",
       "empty": "No check results yet",
       "emptyHint": "Use the button below to run the MX / SPF / DKIM / DMARC checks.",

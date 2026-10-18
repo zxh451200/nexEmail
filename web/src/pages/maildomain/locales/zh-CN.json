@@ -9,6 +9,10 @@
       "edit": "编辑域名",
       "check": "体检"
     },
+    "a11y": {
+      "editRow": "编辑 {{domain}}",
+      "deleteRow": "删除 {{domain}}"
+    },
     "check": {
       "title": "域名体检",
       "dkimSelector": "DKIM 选择器",
@@ -22,6 +26,7 @@
       "history": "下面是上次体检留下的结果，尚未重新查询。",
       "retry": "重试",
       "failed": "体检没有跑完，请稍后重试。",
+      "announceResult": "体检完成：共 {{total}} 项，通过 {{passed}} 项，缺失或不一致 {{missing}} 项。",
       "failedTitle": "体检失败",
       "empty": "还没有体检结果",
       "emptyHint": "用下方按钮跑一次 MX / SPF / DKIM / DMARC 检查。",

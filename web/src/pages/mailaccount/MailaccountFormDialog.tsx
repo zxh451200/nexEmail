@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -78,10 +78,19 @@ export function MailaccountFormDialog({ open, onOpenChange, editing }: Mailaccou
   )
 
   const form = useForm<FormValues>({ resolver: zodResolver(schema) as never, defaultValues: empty })
+  const firstFieldRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     if (open) form.reset(editing ? toValues(editing) : empty)
   }, [open, editing, form])
+
+  // 桌面分支（Radix Dialog）打开时已把焦点放到第一个可输入控件；手机分支（vaul Drawer）
+  // autoFocus 默认 false 会 preventDefault 掉这次自动聚焦，所以这里补上，纯键盘才不用先 Tab 一遍。
+  useEffect(() => {
+    if (!open) return
+    const id = window.setTimeout(() => firstFieldRef.current?.focus({ preventScroll: true }), 0)
+    return () => window.clearTimeout(id)
+  }, [open])
 
   const onSubmit = form.handleSubmit(async (v) => {
     try {
@@ -121,7 +130,15 @@ export function MailaccountFormDialog({ open, onOpenChange, editing }: Mailaccou
                 <FormItem>
                   <FormLabel>{t('mailaccount.field.email')}</FormLabel>
                   <FormControl>
-                    <Input {...field} value={field.value as string} />
+                    {/* ref 与 react-hook-form 的 field.ref 组合：既要拿到节点做初始聚焦，也不能丢掉注册 */}
+                    <Input
+                      {...field}
+                      ref={(node) => {
+                        firstFieldRef.current = node
+                        field.ref(node)
+                      }}
+                      value={field.value as string}
+                    />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -174,9 +191,13 @@ export function MailaccountFormDialog({ open, onOpenChange, editing }: Mailaccou
                   <FormLabel>{t('mailaccount.field.status')}</FormLabel>
                   {/* 后端 isEnabled 认 enabled/disabled，留空按启用处理，所以只给这两个值 */}
                   <Select value={(field.value as string) || 'enabled'} onValueChange={field.onChange}>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
+                    {/* FormControl 把 FormLabel 的 htmlFor、aria-invalid 与错误提示一起接到触发按钮上，
+                        否则这个按钮既没有可访问名字也读不到校验错误 */}
+                    <FormControl>
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                    </FormControl>
                     <SelectContent>
                       <SelectItem value="enabled">{t('mailaccount.status.enabled')}</SelectItem>
                       <SelectItem value="disabled">{t('mailaccount.status.disabled')}</SelectItem>

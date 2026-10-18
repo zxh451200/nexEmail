@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { AlertTriangle, Check, Copy, Download, KeyRound, RefreshCw, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Can } from '@/framework/auth/Can'
@@ -67,6 +67,7 @@ export function MailaccountPasswordDialog({
   /** 一次性明文只活在这里：关窗 / 换行即清空，不落 storage、不进 URL、不进日志。 */
   const [issued, setIssued] = useState<IssuedPassword | null>(null)
   const [copied, setCopied] = useState<'idle' | 'ok' | 'failed'>('idle')
+  const labelInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     setLabel('')
@@ -74,6 +75,14 @@ export function MailaccountPasswordDialog({
     setIssued(null)
     setCopied('idle')
   }, [open, accountId])
+
+  // 手机分支（vaul Drawer）打开时不接管初始焦点（autoFocus 默认 false 会 preventDefault），
+  // 桌面分支 Radix 已经聚焦第一个可输入控件，这里指向同一个输入框，不影响它。
+  useEffect(() => {
+    if (!open) return
+    const id = window.setTimeout(() => labelInputRef.current?.focus({ preventScroll: true }), 0)
+    return () => window.clearTimeout(id)
+  }, [open])
 
   if (!account) return null
 
@@ -129,6 +138,11 @@ export function MailaccountPasswordDialog({
 
   const body = (
     <div className="flex flex-col gap-4">
+      {/* 轮换的成功结果只落在这一块界面里（不发 toast），屏幕阅读器需要这块常驻的播报区；
+          区域本身先以空文本挂载，内容变化才会被念出来。绝不写入口令明文。 */}
+      <p className="sr-only" aria-live="polite">
+        {issued ? (copied === 'ok' ? t('mailaccount.password.copied') : t('mailaccount.password.issuedAnnounce')) : ''}
+      </p>
       {!account.provisioned ? (
         <div className="rounded-lg border border-border bg-muted p-3">
           <p className="flex items-start gap-2 text-sm text-foreground">
@@ -188,12 +202,15 @@ export function MailaccountPasswordDialog({
               </label>
               <Input
                 id="mailaccount-password-label"
+                ref={labelInputRef}
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
                 maxLength={255}
                 disabled={!account.provisioned || issue.isPending}
                 placeholder={t('mailaccount.password.labelPlaceholder')}
+                aria-required="true"
                 aria-invalid={formError ? true : undefined}
+                aria-describedby={formError ? 'mailaccount-password-label-error' : undefined}
               />
             </div>
           </FormGrid>
@@ -204,7 +221,7 @@ export function MailaccountPasswordDialog({
             </Button>
           </div>
           {formError ? (
-            <p role="alert" className="text-sm text-destructive">
+            <p id="mailaccount-password-label-error" role="alert" className="text-sm text-destructive">
               {formError}
             </p>
           ) : null}
@@ -295,7 +312,7 @@ export function MailaccountPasswordDialog({
         <Button
           variant={issued ? 'default' : 'outline'}
           onClick={() => onOpenChange(false)}
-          className={issued ? TOUCH : undefined}
+          className={TOUCH}
         >
           {issued ? t('mailaccount.password.closeAck') : t('common.close')}
         </Button>

@@ -188,7 +188,7 @@ export default function MailaccountPage() {
         selection={{ selected, onChange: setSelected }}
         batchActions={(ids) => (
           <Can perm="mailaccount:delete">
-            <Button variant="destructive" size="sm" onClick={() => onDelete(ids)}>
+            <Button variant="destructive" size="sm" className={TOUCH} onClick={() => onDelete(ids)}>
               <Trash2 aria-hidden="true" />
               {t('common.delete')}
             </Button>
@@ -208,6 +208,8 @@ export default function MailaccountPage() {
                 >
                   <Zap aria-hidden="true" />
                   {t('mailaccount.action.provision')}
+                  {/* 每行的按钮文字都一样，屏幕阅读器需要听到是本行的哪个邮箱 */}
+                  <span className="sr-only">{r.email}</span>
                 </Button>
               </Can>
             ) : null}
@@ -223,6 +225,7 @@ export default function MailaccountPage() {
               >
                 <AtSign aria-hidden="true" />
                 {t('mailaccount.action.aliases')}
+                <span className="sr-only">{r.email}</span>
               </Button>
             </Can>
             <Can perm="mailaccount:edit">
@@ -237,10 +240,17 @@ export default function MailaccountPage() {
               >
                 <KeyRound aria-hidden="true" />
                 {t('mailaccount.action.passwords')}
+                <span className="sr-only">{r.email}</span>
               </Button>
             </Can>
             <Can perm="mailaccount:edit">
-              <Button variant="ghost" size="icon" aria-label={t('common.edit')} className={TOUCH} onClick={() => openForm(r)}>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={t('mailaccount.a11y.editRow', { email: r.email })}
+                className={TOUCH}
+                onClick={() => openForm(r)}
+              >
                 <Pencil aria-hidden="true" />
               </Button>
             </Can>
@@ -249,7 +259,7 @@ export default function MailaccountPage() {
                 variant="ghost"
                 size="icon"
                 className={cn(TOUCH, 'text-destructive')}
-                aria-label={t('common.delete')}
+                aria-label={t('mailaccount.a11y.deleteRow', { email: r.email })}
                 onClick={() => onDelete([r.id])}
               >
                 <Trash2 aria-hidden="true" />

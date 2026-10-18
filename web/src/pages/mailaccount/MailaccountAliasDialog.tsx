@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { AlertTriangle, AtSign, RefreshCw, Trash2, Zap } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -64,11 +64,20 @@ export function MailaccountAliasDialog({
 
   const [value, setValue] = useState('')
   const [formError, setFormError] = useState<string | null>(null)
+  const aliasInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     setValue('')
     setFormError(null)
   }, [open, accountId])
+
+  // 手机分支（vaul Drawer）默认不接管初始焦点（autoFocus=false 时 preventDefault），
+  // 桌面分支 Radix 已聚焦第一个可输入控件，这里补上同一个输入框。
+  useEffect(() => {
+    if (!open) return
+    const id = window.setTimeout(() => aliasInputRef.current?.focus({ preventScroll: true }), 0)
+    return () => window.clearTimeout(id)
+  }, [open])
 
   const domain = useMemo(() => domainOf(account?.email ?? ''), [account?.email])
 
@@ -143,6 +152,7 @@ export function MailaccountAliasDialog({
               {/* 不用 type=email：浏览器原生的地址校验会抢在后端之前拦下输入，这里一律让后端判 */}
               <Input
                 id="mailaccount-alias-new"
+                ref={aliasInputRef}
                 className="md:flex-1"
                 type="text"
                 inputMode="email"
@@ -151,8 +161,11 @@ export function MailaccountAliasDialog({
                 maxLength={255}
                 disabled={!account.provisioned || add.isPending}
                 placeholder={domain ? `ops@${domain}` : t('mailaccount.alias.placeholder')}
+                aria-required="true"
                 aria-invalid={formError ? true : undefined}
-                aria-describedby="mailaccount-alias-rules"
+                aria-describedby={
+                  formError ? 'mailaccount-alias-rules mailaccount-alias-error' : 'mailaccount-alias-rules'
+                }
               />
               <Button
                 type="submit"
@@ -169,7 +182,7 @@ export function MailaccountAliasDialog({
             </p>
           </div>
           {formError ? (
-            <p role="alert" className="text-sm text-destructive">
+            <p id="mailaccount-alias-error" role="alert" className="text-sm text-destructive">
               {formError}
             </p>
           ) : null}
@@ -230,6 +243,8 @@ export function MailaccountAliasDialog({
                   >
                     <Trash2 aria-hidden="true" />
                     {t('mailaccount.alias.action.delete')}
+                    {/* 每一行都叫「删除」，屏幕阅读器要能听出删的是哪个别名 */}
+                    <span className="sr-only">{row.alias}</span>
                   </Button>
                 </Can>
               </li>
@@ -248,7 +263,7 @@ export function MailaccountAliasDialog({
       title={t('mailaccount.alias.title')}
       description={account.email}
       footer={
-        <Button variant="outline" onClick={() => onOpenChange(false)}>
+        <Button variant="outline" className={TOUCH} onClick={() => onOpenChange(false)}>
           {t('common.close')}
         </Button>
       }

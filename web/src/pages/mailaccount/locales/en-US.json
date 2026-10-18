@@ -11,6 +11,10 @@
       "passwords": "Passwords",
       "aliases": "Aliases"
     },
+    "a11y": {
+      "editRow": "Edit {{email}}",
+      "deleteRow": "Delete {{email}}"
+    },
     "field": {
       "email": "Email",
       "userId": "User",
@@ -57,6 +61,7 @@
         "warning": "This is the mailbox's single password, shared by webmail and every mail client. Copy or download it now; once this window is closed it can never be shown again. If it leaks or is lost, ask the administrator to reset the password — there is no separate password to revoke."
       },
       "copied": "Copied",
+      "issuedAnnounce": "New password generated. It is shown only once — copy or download it now.",
       "copyFailed": "The browser blocked auto-copy. Please select the text and copy it manually.",
       "closeAck": "Saved it, close",
       "revoked": "Revoked",

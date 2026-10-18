@@ -117,16 +117,30 @@ export function MaildomainCheckDialog({ open, onOpenChange, domain }: Maildomain
   const { t, i18n } = useTranslation()
   const check = useCheckMaildomain()
   const [failed, setFailed] = useState<string | null>(null)
+  /** 体检结果只落在这一块界面里（api.ts 里 check 走 silent，不发 toast），所以靠这块常驻播报区念给屏幕阅读器。 */
+  const [announce, setAnnounce] = useState('')
+
+  /** 一次跑完的结论：项数 / 通过 / 缺失，作为 aria-live 文本 */
+  const summaryText = (list: MaildomainCheckItem[]) => {
+    const passed = list.filter(checkItemPassed).length
+    return t('maildomain.check.announceResult', { total: list.length, passed, missing: list.length - passed })
+  }
 
   const run = () => {
     if (!domain) return
     setFailed(null)
-    check.mutate(domain.id, { onError: (e) => setFailed(errorText(e, t('maildomain.check.failed'))) })
+    // 先清空再写结论：同一批结果重复体检时文本没变化就不会被念出来
+    setAnnounce('')
+    check.mutate(domain.id, {
+      onSuccess: (res) => setAnnounce(summaryText(res.items ?? [])),
+      onError: (e) => setAnnounce(errorText(e, t('maildomain.check.failed'))),
+    })
   }
 
   // 换域名或重开时只清错误：不自动发请求，体检由按钮决定
   useEffect(() => {
     setFailed(null)
+    setAnnounce('')
   }, [open, domain?.id])
 
   // 优先本次结果，其次该行上次落库的 check_result（同一形状的物品列表 JSON）
@@ -166,6 +180,10 @@ export function MaildomainCheckDialog({ open, onOpenChange, domain }: Maildomain
       }
     >
       <div className="flex flex-col gap-4">
+        {/* 常驻播报区：先以空文本挂载，内容变化才会被念出来（体检是秒级的服务器操作，等待与结果都得让用户知道） */}
+        <p className="sr-only" aria-live="polite">
+          {loading ? t('maildomain.check.running') : announce}
+        </p>
         {fromHistory && !loading ? (
           <p className="text-xs text-muted-foreground">{t('maildomain.check.history')}</p>
         ) : null}
