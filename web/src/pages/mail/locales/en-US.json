@@ -47,6 +47,10 @@
     "list": {
       "noAccount": "No mail account available",
       "empty": "Nothing here",
+      "forbidden": "This mailbox cannot be opened: your account lacks the webmail permission, or no mailbox is bound to it yet. Ask an administrator to grant the “Mailbox” permission or provision a mailbox, then press Refresh.",
+      "networkFailed": "Cannot reach the mail service. Please try Refresh later.",
+      "unavailable": "The mail service is temporarily unavailable. Please try Refresh later.",
+      "failed": "Failed to load mail data. Press Refresh to retry; if it keeps failing, contact an administrator.",
       "noSubject": "(no subject)",
       "unknownSender": "Unknown sender",
       "unknownRecipient": "Not filled in"

@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { applyKeywords, createdIdOf, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, REASON_KEYS, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome } from './keywords.ts'
+import { applyKeywords, createdIdOf, dataPlaneFailureText, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, REASON_KEYS, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome, type DataPlaneErrorLike } from './keywords.ts'
 
 const idt = (k: string) => k
 
@@ -132,6 +132,61 @@ test('边界：别人的失败不算到我头上，脏数据不放行', () => {
   // 只填空白的 accountId 是脏数据：不能当可用行（否则进页面就是一片 403）
   const dirty = { id: '1', email: 'a@x.test', stalwartAccountId: '   ', provisioned: true, displayName: '', quotaMb: 0, status: '1' }
   assert.equal(firstUsableAccount([dirty]), undefined)
+})
+
+test('数据面读取失败必须说清是哪一种失败，不许回一句「这里空空如也」', () => {
+  const t = (k: string) => `K:${k}`
+  // 核心不变式：任何分支都要给出**非空**的一句话。返回空串就等于把这次的修复又吃掉。
+  const probes: Array<[string, DataPlaneErrorLike | null | undefined]> = [
+    ['没有 error', undefined],
+    ['null', null],
+    ['403 且带服务端句子', { status: 403, message: '这个账号还没绑定邮箱，请联系管理员开通' }],
+    ['403 但 message 是 raw key', { status: 403, message: 'error.forbidden' }],
+    ['403 但 message 是 JMAP 机器名', { status: 403, message: 'unsupportedFilter' }],
+    ['403 且 message 空', { status: 403, message: '   ' }],
+    ['网络失败 -1', { status: -1, message: 'fetch failed' }],
+    ['没有 status 只有 code 500', { code: 500 }],
+    ['502', { status: 502 }],
+    ['400 带人话', { status: 400, message: '请求的参数邮件服务器不接受' }],
+    ['400 带机器名', { status: 400, message: 'invalidArguments' }],
+  ]
+  const keys = new Set<string>()
+  for (const [label, err] of probes) {
+    const out = dataPlaneFailureText(err, t)
+    assert.notEqual(out, '', `${label}：给出了空文案，界面又会变成看不懂的空白`)
+    if (out.startsWith('K:')) keys.add(out.slice(2))
+  }
+
+  // 服务端那句比任何通用文案都具体（no_mailbox_bound 就是靠它给出下一步），能安全引用就用它
+  assert.equal(
+    dataPlaneFailureText({ status: 403, message: '这个账号还没绑定邮箱，请联系管理员开通' }, t),
+    '这个账号还没绑定邮箱，请联系管理员开通',
+  )
+  // 但「长得像 key/机器名」的绝不允许贴上界面——这正是本函数存在的理由之一
+  assert.equal(dataPlaneFailureText({ status: 403, message: 'error.forbidden' }, t), 'K:mail.list.forbidden')
+  assert.equal(dataPlaneFailureText({ status: 403, message: 'unsupportedFilter' }, t), 'K:mail.list.forbidden')
+  // status 优先于 code：两者都有时按 status 判，否则 JMAP problem（code 500、status 403）会被误报成「服务不可用」
+  assert.equal(dataPlaneFailureText({ status: 403, code: 500 }, t), 'K:mail.list.forbidden')
+  assert.equal(dataPlaneFailureText({ status: -1 }, t), 'K:mail.list.networkFailed')
+  assert.equal(dataPlaneFailureText({ code: 500 }, t), 'K:mail.list.unavailable')
+  assert.equal(dataPlaneFailureText(undefined, t), 'K:mail.list.failed')
+
+  // 用到的每个 key 必须在两份字典里都有人话翻译。
+  // 这里刻意从**上面的探针里收集** key，而不是另抄一份清单：清单是第二份拷贝,
+  // 少抄一项就变成假闸（本项目今天已经为此红过一次）。
+  assert.ok(keys.size >= 4, `分支覆盖太少，只收集到 ${keys.size} 个 key`)
+  for (const lang of ['zh-CN', 'en-US']) {
+    const doc = JSON.parse(readFileSync(new URL(`./locales/${lang}.json`, import.meta.url), 'utf8')) as Record<string, unknown>
+    const list = (doc.mail as Record<string, unknown>).list as Record<string, unknown>
+    for (const key of keys) {
+      const leaf = key.split('.').slice(2).join('.')
+      const text = list?.[leaf]
+      assert.equal(typeof text, 'string', `${lang} 缺 mail.list.${leaf}`)
+      assert.ok((text as string).trim().length > 0, `${lang} 的 mail.list.${leaf} 是空的`)
+      // 这种文案的用途是告诉用户下一步，必须提到「刷新」或「管理员」之一
+      assert.ok(/刷新|管理员|Refresh|administrator/.test(text as string), `${lang} 的 mail.list.${leaf} 没给出下一步`)
+    }
+  }
 })
 
 test('JMAP 失败原因要翻成人话，而且翻出来的 key 两份字典里都真的存在', () => {

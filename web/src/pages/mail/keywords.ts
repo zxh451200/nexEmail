@@ -234,6 +234,42 @@ export function reasonKey(reason: unknown): string {
 }
 
 /**
+ * 数据面读取失败时该对用户说哪句话。
+ *
+ * 为什么需要这个函数：`GET /mail/accounts` 只要 `mail:view` 就能过，而 `POST /mail/jmap`
+ * 要 `mail:use`。所以一个只被分到 `mail:view` 的角色**进得来**，接着所有数据面调用都 403，
+ * 而这些请求都是 `silent` 的（不打全局 toast）——以前列表只会显示「这里空空如也」，
+ * 把权限问题伪装成「没有邮件」。README 里写死了这个坑是「最容易踩的配错」，
+ * 那就不能让界面替它保密。四种失败要分开说：没权限 / 连不上 / 服务不可用 / 其它读取失败。
+ *
+ * 服务端那句（`ApiError.message`）是后端已经本地化过的，比这里任何通用文案都具体
+ * （例如「这个账号还没绑定邮箱」），能安全引用就引用它。但两种情况必须丢掉它：
+ * 空串，以及**长得像 key/机器名**的串（`error.forbidden`、JMAP 的 `unsupportedFilter`）——
+ * 那种东西贴到界面上就是用户读不懂的术语。
+ */
+export interface DataPlaneErrorLike {
+  status?: number
+  code?: number
+  message?: string
+}
+
+/** 没有空格、只由标识符字符组成 ⇒ 是个 key 或机器名，不是给人看的一句话。 */
+function looksLikeRawToken(s: string): boolean {
+  return !/\s/.test(s) && /^[A-Za-z0-9_.:/-]+$/.test(s)
+}
+
+export function dataPlaneFailureText(err: DataPlaneErrorLike | null | undefined, t: (key: string) => string): string {
+  const raw = (err?.message ?? '').trim()
+  const usable = raw !== '' && !looksLikeRawToken(raw)
+  // 网络层失败时框架给的是 -1；JMAP 的 problem 可能没有 status，退回它带的 code。
+  const st = typeof err?.status === 'number' && err.status !== 0 ? err.status : err?.code
+  if (st === -1) return t('mail.list.networkFailed')
+  if (st === 403) return usable ? raw : t('mail.list.forbidden')
+  if (typeof st === 'number' && st >= 500) return t('mail.list.unavailable')
+  return usable ? raw : t('mail.list.failed')
+}
+
+/**
  * 服务端是否真的 advertise 某个 JMAP 能力。
  * 能力名要**精确匹配**（`urn:ietf:params:jmap:vacationresponse` 这类），
  * 大小写按 JMAP 的 URI 规则原样比较，不做前缀判断——前缀会把

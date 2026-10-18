@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils'
 import {
   accountIdFromSession,
   applyKeywords,
+  dataPlaneFailureText,
   displayNameOf,
   firstUsableAccount,
   formatBytes,
@@ -30,6 +31,7 @@ import {
   snippetFrom,
   useJmapSession,
   useMailAccounts,
+  type DataPlaneErrorLike,
   type Email,
   type Id,
   type Mailbox,
@@ -776,7 +778,19 @@ export default function MailPage() {
         }}
         selection={{ selected, onChange: setSelected }}
         onRowClick={(r) => void openThread(r)}
-        emptyText={accountId ? t('mail.list.empty') : t('mail.list.noAccount')}
+        emptyText={
+          // 数据面被拒或服务挂了的时候，不许说「这里空空如也」——那等于把权限问题
+          // 伪装成「这个邮箱就是没信」。两条都要判：403 先打在 Mailbox/get 上，
+          // 那时邮箱列表是空的、queryQ 干脆没启用（filterCondition 为 null），
+          // 只看 queryQ.isError 就会漏掉这一种，界面照旧显示成「空」。
+          mailboxesQ.isError
+            ? dataPlaneFailureText(mailboxesQ.error as DataPlaneErrorLike | null, t)
+            : queryQ.isError
+              ? dataPlaneFailureText(queryQ.error as DataPlaneErrorLike | null, t)
+              : accountId
+                ? t('mail.list.empty')
+                : t('mail.list.noAccount')
+        }
         batchActions={(ids) => (
           <Can perm="mail:use">
             <div className="flex flex-wrap items-center gap-1">
