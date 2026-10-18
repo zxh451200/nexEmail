@@ -12,3 +12,30 @@ error:
   # 「没绑定邮箱」与「没权限」以前共用一句 error.forbidden，连复核的人都会误判成权限问题。
   # 这条说的是调用者自己，不涉及别人的存在性，可以直接明说并给出下一步。
   no_mailbox_bound: 当前账号还没有绑定邮箱，请联系管理员在「邮箱账号」里为你开通
+  # 下面这些原来是硬码在 Go 里的中文（response.Xxx("error.conflict").WithMsg("…")），
+  # 而 WithMsg 会顶掉 i18n 结果 ⇒ 英文会话的管理员看到的是一句中文拒绝原因。
+  # 现在每个拒绝一个专属 key：中文文案逐字照抄原来的话，中文用户一字不变，
+  # 换来的是英文用户不再收到中文，以及「同一种失败只有一句话」这件事由字典单一持有。
+  alias_empty: 别名不能为空
+  alias_too_long: 别名过长（最多 255 字符）
+  alias_not_email: 别名必须是完整邮箱地址
+  alias_add_unprovisioned: 账号尚未开通，无法添加别名
+  alias_same_as_primary: 别名与主地址相同
+  alias_same_domain: 别名必须与邮箱同域
+  alias_taken: 该别名已被占用
+  alias_sync_unprovisioned: 账号尚未开通，无法同步别名
+  mail_access_denied: 邮箱不存在、不属于当前用户或已停用
+  credential_unavailable: 无法取回该邮箱的当前口令，请重新开通或重置口令
+  gateway_missing: 邮件服务未接入：缺少 Stalwart 管理面客户端
+  mail_not_configured: 邮件服务未配置：请设置 NEXADMIN_MAIL_URL，并至少配一组管理面凭据（NEXADMIN_MAIL_ADMIN_KEY，或社区版可用的 NEXADMIN_MAIL_ADMIN_USER / NEXADMIN_MAIL_ADMIN_PASSWORD）
+  upstream_failed: 邮件服务返回错误：%s
+  password_unprovisioned: 邮箱尚未开通，无法重置口令
+  password_disabled: 邮箱已停用，先启用再重置口令
+  expire_days_unsupported: 邮件服务不会强制执行口令过期时间（实测设为已过期仍能登录），因此不支持按天数过期；要停止访问请重置口令或停用该邮箱
+  second_password_unsupported: 当前邮件服务每个邮箱只支持一把口令，无法单独吊销；要停止访问请重置口令或停用该邮箱
+  sync_target_bad: 同步日志的 target 不是合法账号 ID
+  already_provisioned: 该邮箱已开通；要更换口令请用「重置邮箱口令」
+  provision_domain_missing: email 缺少域名部分，无法开通
+  last_sync_bad: 同步时间格式不正确
+  email_format: email 必须形如 local@domain
+  domain_invalid_check: 域名无效，无法体检：%s

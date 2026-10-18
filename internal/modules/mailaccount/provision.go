@@ -68,7 +68,7 @@ func (s *Service) RetryFromLog(ctx context.Context, tk syncworker.Task) error {
 		// 目录同步失败：以本地状态为准重推一次，幂等可反复执行。
 		id, err := idgen.Parse(tk.Target)
 		if err != nil || id == 0 {
-			return badReq("同步日志的 target 不是合法账号 ID")
+			return badReq("error.sync_target_bad")
 		}
 		return s.SetPrincipalActive(retryContext(tk.TenantID), id)
 	}
@@ -77,7 +77,7 @@ func (s *Service) RetryFromLog(ctx context.Context, tk syncworker.Task) error {
 	}
 	id, err := idgen.Parse(tk.Target)
 	if err != nil || id == 0 {
-		return badReq("同步日志的 target 不是合法账号 ID")
+		return badReq("error.sync_target_bad")
 	}
 	cctx := retryContext(tk.TenantID)
 	m, err := s.get(cctx, id)
@@ -105,12 +105,11 @@ func (s *Service) doProvision(ctx context.Context, accountID idgen.ID, outSecret
 		return err
 	}
 	if m.isProvisioned() {
-		return response.Conflict("error.conflict").
-			WithMsg("该邮箱已开通；要更换口令请用「重置邮箱口令」")
+		return response.Conflict("error.already_provisioned")
 	}
 	domain := domainOf(m.Email)
 	if domain == "" {
-		return badReq("email 缺少域名部分，无法开通")
+		return badReq("error.provision_domain_missing")
 	}
 	gw, err := s.gateway()
 	if err != nil {

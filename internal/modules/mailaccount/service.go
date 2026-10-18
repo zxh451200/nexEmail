@@ -31,7 +31,10 @@ func NewService(db *gorm.DB, opts ...Option) *Service {
 	return s
 }
 
-func badReq(msg string) error { return response.BadRequest("error.bad_request").WithMsg(msg) }
+// badReq 把校验失败包成 400。参数是 **i18n key**（文案在 config/locales/<lang>.yaml），
+// 不再是硬码中文：以前这里写 `BadRequest("error.bad_request").WithMsg("中文")`，
+// 而 WithMsg 会顶掉本地化结果，英文会话的管理员就收到一句中文拒绝原因。
+func badReq(key string, args ...any) error { return response.BadRequest(key, args...) }
 
 func ids64(ids []idgen.ID) []int64 {
 	out := make([]int64, len(ids))
@@ -69,7 +72,7 @@ func (f Form) apply(m *Mailaccount) error {
 	m.Status = strings.TrimSpace(f.Status)
 	tLastSyncAt, err := parseTime(f.LastSyncAt)
 	if err != nil {
-		return badReq("invalid lastSyncAt")
+		return badReq("error.last_sync_bad")
 	}
 	m.LastSyncAt = tLastSyncAt
 	return nil
@@ -138,7 +141,7 @@ func (s *Service) Save(ctx context.Context, id idgen.ID, f Form) (*View, error) 
 		return nil, err
 	}
 	if dom := domainOf(m.Email); dom == "" {
-		return nil, badReq("email 必须形如 local@domain")
+		return nil, badReq("error.email_format")
 	}
 	db := s.db.WithContext(ctx)
 	if id == 0 {

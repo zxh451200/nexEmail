@@ -41,10 +41,10 @@ func (s *Service) IssuePassword(ctx context.Context, accountID idgen.ID, f Passw
 		return nil, err
 	}
 	if m.StalwartAccountID == "" || m.StalwartDomainID == "" {
-		return nil, response.Conflict("error.conflict").WithMsg("邮箱尚未开通，无法重置口令")
+		return nil, response.Conflict("error.password_unprovisioned")
 	}
 	if !isEnabled(m.Status) {
-		return nil, response.Conflict("error.conflict").WithMsg("邮箱已停用，先启用再重置口令")
+		return nil, response.Conflict("error.password_disabled")
 	}
 	gw, err := s.gateway()
 	if err != nil {
@@ -55,9 +55,7 @@ func (s *Service) IssuePassword(ctx context.Context, accountID idgen.ID, f Passw
 	// 所以这里必须明确拒绝，而不是接住 ExpireDays 存进台账：那会让人以为口令几天后自动失效，
 	// 真实风险是口令早已泄了却还在用。要失效请重置口令或停用邮箱（两者都实测有效）。
 	if f.ExpireDays > 0 {
-		return nil, response.Conflict("error.conflict").WithMsg(
-			"邮件服务不会强制执行口令过期时间（实测设为已过期仍能登录），因此不支持按天数过期；" +
-				"要停止访问请重置口令或停用该邮箱")
+		return nil, response.Conflict("error.expire_days_unsupported")
 	}
 	password, err := generateMailPassword()
 	if err != nil {
@@ -112,6 +110,5 @@ func (s *Service) IssuePassword(ctx context.Context, accountID idgen.ID, f Passw
 // RevokePassword 在这个上游版本做不到：社区版一个账号只有一把口令，没有可单独吊销的第二把。
 // 想停止访问就走 IssuePassword（重置口令）或把邮箱停用（清空凭据），两者都已实测有效。
 func (s *Service) RevokePassword(ctx context.Context, accountID, passwordID idgen.ID) error {
-	return response.Conflict("error.conflict").WithMsg(
-		"当前邮件服务每个邮箱只支持一把口令，无法单独吊销；要停止访问请重置口令或停用该邮箱")
+	return response.Conflict("error.second_password_unsupported")
 }

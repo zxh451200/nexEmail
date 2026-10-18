@@ -83,7 +83,8 @@ func WithChecker(fn checkFunc) Option {
 	}
 }
 
-func badReq(msg string) error { return response.BadRequest("error.bad_request").WithMsg(msg) }
+// badReq 的参数是 i18n key（文案在 config/locales/<lang>.yaml），不再是硬码中文。
+func badReq(key string, args ...any) error { return response.BadRequest(key, args...) }
 
 // zoneSelectorRe 匹配 dnsZoneFile 里形如 `v1-rsa-20261017._domainkey.spike.test. IN TXT (...)` 的行首 selector。
 var zoneSelectorRe = regexp.MustCompile(`(?m)^([A-Za-z0-9][A-Za-z0-9_-]*)\._domainkey\b`)
@@ -249,7 +250,7 @@ func (s *Service) Check(ctx context.Context, id idgen.ID) ([]dnscheck.Item, erro
 	items, err := s.check(ctx, m.Domain, s.resolveSelector(ctx, m.Domain, m.DkimSelector),
 		dnscheck.Options{ServerIP: s.serverIP})
 	if err != nil {
-		return nil, badReq("域名无效，无法体检：" + err.Error())
+		return nil, badReq("error.domain_invalid_check", err.Error())
 	}
 	raw, jerr := json.Marshal(items)
 	if jerr != nil {

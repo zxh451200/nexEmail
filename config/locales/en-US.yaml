@@ -11,3 +11,30 @@ error:
   # This one is about the caller's own account, so it can be stated plainly
   # instead of hiding it behind the same generic error.forbidden as a real permission denial.
   no_mailbox_bound: This account has no mailbox bound to it yet; ask an administrator to provision one under Mail Accounts
+  # These used to be Chinese literals hardcoded in Go (response.Xxx("error.conflict").WithMsg("…")).
+  # WithMsg overrides the i18n result, so an English session got a Chinese refusal.
+  # Each refusal now has its own key; the zh wording is copied verbatim so Chinese
+  # users see exactly what they saw before.
+  alias_empty: The alias cannot be empty
+  alias_too_long: The alias is too long (max 255 characters)
+  alias_not_email: The alias must be a complete email address
+  alias_add_unprovisioned: This account has no mailbox yet, so an alias cannot be added
+  alias_same_as_primary: The alias is the same as the primary address
+  alias_same_domain: The alias must be in the same domain as the mailbox
+  alias_taken: That alias is already taken
+  alias_sync_unprovisioned: This account has no mailbox yet, so aliases cannot be synced
+  mail_access_denied: The mailbox does not exist, does not belong to this user, or is disabled
+  credential_unavailable: The current password of this mailbox cannot be retrieved; provision or reset it first
+  gateway_missing: 'Mail service is not wired up: the Stalwart management client is missing'
+  mail_not_configured: 'Mail service is not configured: set NEXADMIN_MAIL_URL and at least one management credential (NEXADMIN_MAIL_ADMIN_KEY, or the community-edition NEXADMIN_MAIL_ADMIN_USER / NEXADMIN_MAIL_ADMIN_PASSWORD)'
+  upstream_failed: 'The mail service returned an error: %s'
+  password_unprovisioned: This mailbox has no account provisioned yet, so its password cannot be reset
+  password_disabled: This mailbox is disabled; enable it before resetting its password
+  expire_days_unsupported: 'The mail server does not enforce password expiry (a password already set to expire still signs in, verified), so expiry by number of days is not supported; to cut access, reset the password or disable this mailbox'
+  second_password_unsupported: This mail server supports only one password per mailbox, so it cannot be revoked separately; to cut access, reset the password or disable the mailbox
+  sync_target_bad: The sync log target is not a valid account ID
+  already_provisioned: This mailbox is already provisioned; to change the password use "Reset mailbox password"
+  provision_domain_missing: email has no domain part, so the mailbox cannot be provisioned
+  last_sync_bad: The last sync time is malformed
+  email_format: email must look like local@domain
+  domain_invalid_check: 'The domain is invalid, so the health check cannot run: %s'

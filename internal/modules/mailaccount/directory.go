@@ -146,7 +146,7 @@ func (s *Service) pushPrincipal(ctx context.Context, m *Mailaccount, active bool
 	if err != nil || plain == "" {
 		// 主密钥换过或台账坏了：宁可报错也不要向上游写一把空口令。日志里没有凭据。
 		s.log.Warn("mailaccount: 目录同步取不到当前口令", zap.Int64("accountId", int64(m.ID)), zap.Error(err))
-		return response.Unavailable("error.unavailable").WithMsg("无法取回该邮箱的当前口令，请重新开通或重置口令")
+		return response.Unavailable("error.credential_unavailable")
 	}
 	defer func() { plain = "" }()
 	if err := gw.SetCredential(ctx, m.StalwartDomainID, m.StalwartAccountID, plain); err != nil {

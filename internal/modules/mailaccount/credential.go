@@ -71,7 +71,7 @@ func (s *Service) CredentialFor(ctx context.Context, userID int64, stalwartAccou
 // deniedCredential 是统一的拒绝：不区分「不存在 / 不属于你 / 已停用 / 未开通」，
 // 免得这个接口变成账号存在性探测器。文案里没有任何凭据痕迹。
 func deniedCredential() error {
-	return response.Forbidden("error.forbidden").WithMsg("邮箱不存在、不属于当前用户或已停用")
+	return response.Forbidden("error.mail_access_denied")
 }
 
 // AccountsForUser 返回该用户名下所有启用邮箱（View 白名单，不含任何凭据列）。

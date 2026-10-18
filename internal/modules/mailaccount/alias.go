@@ -42,11 +42,11 @@ func normalizeAlias(raw string) (string, error) {
 	a := strings.ToLower(strings.TrimSpace(raw))
 	switch {
 	case a == "":
-		return "", badReq("别名不能为空")
+		return "", badReq("error.alias_empty")
 	case len(a) > maxAliasLen:
-		return "", badReq("别名过长（最多 255 字符）")
+		return "", badReq("error.alias_too_long")
 	case domainOf(a) == "":
-		return "", badReq("别名必须是完整邮箱地址")
+		return "", badReq("error.alias_not_email")
 	}
 	return a, nil
 }
@@ -78,13 +78,13 @@ func (s *Service) AddAlias(ctx context.Context, accountID idgen.ID, raw string) 
 			return err
 		}
 		if m.StalwartAccountID == "" {
-			return badReq("账号尚未开通，无法添加别名")
+			return badReq("error.alias_add_unprovisioned")
 		}
 		if alias == strings.ToLower(m.Email) {
-			return badReq("别名与主地址相同")
+			return badReq("error.alias_same_as_primary")
 		}
 		if domainOf(alias) != domainOf(m.Email) {
-			return badReq("别名必须与邮箱同域")
+			return badReq("error.alias_same_domain")
 		}
 		// 唯一索引是 (tenant_id, alias)：跨账号重复也必须在这里就拒掉，
 		// 否则上游已经被改过、插入才失败，只能靠补偿收敛。
@@ -93,7 +93,7 @@ func (s *Service) AddAlias(ctx context.Context, accountID idgen.ID, raw string) 
 			return response.Internal().Wrap(err)
 		}
 		if taken > 0 {
-			return response.Conflict("error.conflict").WithMsg("该别名已被占用")
+			return response.Conflict("error.alias_taken")
 		}
 		rows, err := aliasRowsOf(tx, m.ID)
 		if err != nil {
@@ -109,7 +109,7 @@ func (s *Service) AddAlias(ctx context.Context, accountID idgen.ID, raw string) 
 			// 上游已经改成了，本地写不进去 → 留一条待补偿记录，别留静默孤儿。
 			s.recordSync(ctx, SyncKindAlias, aliasSyncTarget(m.ID), err)
 			if isDuplicateKey(err) {
-				return response.Conflict("error.conflict").WithMsg("该别名已被占用")
+				return response.Conflict("error.alias_taken")
 			}
 			return response.Internal().Wrap(err)
 		}
@@ -167,7 +167,7 @@ func (s *Service) ReconcileAliases(ctx context.Context, accountID idgen.ID) erro
 		return err
 	}
 	if m.StalwartAccountID == "" {
-		return badReq("账号尚未开通，无法同步别名")
+		return badReq("error.alias_sync_unprovisioned")
 	}
 	rows, err := s.aliasRows(ctx, m.ID)
 	if err != nil {
@@ -239,10 +239,10 @@ func lockAccount(tx *gorm.DB, accountID idgen.ID) (*Mailaccount, error) {
 // 每条还要自带 domainId；并且是整表替换，所以传进来的必须是期望的完整列表。
 func (s *Service) pushAliases(ctx context.Context, m *Mailaccount, list []string) error {
 	if s.gw == nil {
-		return response.Unavailable("error.unavailable").WithMsg(NotConfiguredMsg)
+		return response.Unavailable("error.mail_not_configured")
 	}
 	if m.StalwartDomainID == "" || m.StalwartAccountID == "" {
-		return badReq("账号尚未开通，无法同步别名")
+		return badReq("error.alias_sync_unprovisioned")
 	}
 	locals := make([]string, 0, len(list))
 	for _, a := range list {

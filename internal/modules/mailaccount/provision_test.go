@@ -388,11 +388,17 @@ func TestProvisionNotConfigured(t *testing.T) {
 	if err == nil {
 		t.Fatal("未配置时必须失败")
 	}
-	if !strings.Contains(err.Error(), "邮件服务未配置") {
-		t.Fatalf("错误应指明邮件服务未配置，实际 %q", err.Error())
+	if k := errKey(t, err); k != "error.mail_not_configured" {
+		t.Fatalf("缺部署级配置必须回 error.mail_not_configured，实际 %q", k)
 	}
+	msg := renderedMsg(t, err)
+	if !strings.Contains(msg, "邮件服务未配置") {
+		t.Fatalf("这句话要指明邮件服务未配置，实际 %q", msg)
+	}
+	// 部署级缺配置时，这句话必须点名该配哪些环境变量：运维照着它就能修好，
+	// 不用去翻代码。核对的是**渲染后的文案**（字典里那条），不是 key。
 	for _, env := range []string{settings.EnvURL, settings.EnvAdminKey, settings.EnvAdminUser, settings.EnvAdminPassword} {
-		if !strings.Contains(err.Error(), env) {
+		if !strings.Contains(msg, env) {
 			t.Errorf("配置提示里应当点名 %s（社区版靠 user/password 这一组）", env)
 		}
 	}
@@ -426,8 +432,14 @@ func TestProvisionTwiceIsRejected(t *testing.T) {
 		WithArgs(captureAll(&log, 9)...).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	err := s.Provision(ctx, idgen.ID(5001))
-	if err == nil || !strings.Contains(err.Error(), "已开通") {
-		t.Fatalf("已开通账号必须返回冲突提示，实际 %v", err)
+	if err == nil {
+		t.Fatal("已开通账号必须再开通失败")
+	}
+	if k := errKey(t, err); k != "error.already_provisioned" {
+		t.Fatalf("已开通账号必须回 error.already_provisioned，实际 %q", k)
+	}
+	if msg := renderedMsg(t, err); !strings.Contains(msg, "已开通") {
+		t.Fatalf("文案要说明已经开通过，实际 %q", msg)
 	}
 	assertNoSecret(t, "错误串", err.Error())
 	if strings.Contains(log.joined(), testPlain) || strings.Contains(log.joined(), testCiphertext) {
@@ -609,14 +621,20 @@ func TestIssuePasswordPreconditions(t *testing.T) {
 
 	mock.ExpectQuery("FROM `mailaccount`").WillReturnRows(freshAccountRows(StatusEnabled))
 	if _, err := s.IssuePassword(ctx, idgen.ID(7001), PasswordForm{}); err == nil ||
-		!strings.Contains(err.Error(), "尚未开通") {
+		!strings.Contains(renderedMsg(t, err), "尚未开通") {
 		t.Fatalf("未开通邮箱重置口令应被拒，实际 %v", err)
 	}
 
 	mock.ExpectQuery("FROM `mailaccount`").WillReturnRows(accountRows(testUserID, StatusDisabled))
-	if _, err := s.IssuePassword(ctx, idgen.ID(5001), PasswordForm{}); err == nil ||
-		!strings.Contains(err.Error(), "已停用") {
-		t.Fatalf("停用邮箱重置口令应被拒，实际 %v", err)
+	_, err := s.IssuePassword(ctx, idgen.ID(5001), PasswordForm{})
+	if err == nil {
+		t.Fatal("停用邮箱重置口令应被拒")
+	}
+	if k := errKey(t, err); k != "error.password_disabled" {
+		t.Fatalf("停用必须回 error.password_disabled，实际 %q", k)
+	}
+	if msg := renderedMsg(t, err); !strings.Contains(msg, "已停用") {
+		t.Fatalf("文案要说明邮箱已停用，实际 %q", msg)
 	}
 	if len(gw.credCalls) != 0 {
 		t.Fatal("前置校验没过就不该碰上游")
@@ -637,12 +655,16 @@ func TestRevokePasswordAlwaysRefused(t *testing.T) {
 	if code := responseCode(err); code != 409 {
 		t.Fatalf("吊销不可用必须是 409（客户端要能区分「参数错」和「上游做不到」），实际 %d: %v", code, err)
 	}
+	// 拒绝必须给替代动作：这句是要给管理员看的，所以核对的是**渲染后的文案**，
+	// 不是硬码字符串——文案已经搬到 config/locales，改坏或漏 key 会在这里红。
+	rendered := renderedMsg(t, err)
 	for _, must := range []string{"一把口令", "重置", "停用"} {
-		if !strings.Contains(err.Error(), must) {
-			t.Errorf("拒绝理由要给出替代动作，缺少 %q：%v", must, err)
+		if !strings.Contains(rendered, must) {
+			t.Errorf("拒绝理由要给出替代动作，缺少 %q：%s", must, rendered)
 		}
 	}
 	assertNoSecret(t, "拒绝串", err.Error())
+	assertNoSecret(t, "渲染后的拒绝文案", rendered)
 	if len(gw.credCalls) != 0 || len(gw.disableCalls) != 0 || gw.gotDomain != "" {
 		t.Fatal("做不到就不该发上游请求")
 	}

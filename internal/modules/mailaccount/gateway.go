@@ -57,10 +57,10 @@ const NotConfiguredMsg = "邮件服务未配置：请设置 NEXADMIN_MAIL_URL，
 // gateway 返回可用管理面；没配好就返回 503，不 panic、不回显密钥。
 func (s *Service) gateway() (Gateway, error) {
 	if s.gw == nil {
-		return nil, response.Unavailable("error.unavailable").WithMsg("邮件服务未接入：缺少 Stalwart 管理面客户端")
+		return nil, response.Unavailable("error.gateway_missing")
 	}
 	if s.cfg == nil || !s.cfg.Ready() {
-		return nil, response.Unavailable("error.unavailable").WithMsg(NotConfiguredMsg)
+		return nil, response.Unavailable("error.mail_not_configured")
 	}
 	return s.gw, nil
 }
@@ -145,12 +145,12 @@ func (s *Service) upstreamErr(err error, secrets ...string) error {
 		return nil
 	}
 	used := s.guardSecrets(secrets...)
-	msg := "邮件服务返回错误：" + safeText(err, used...)
-	base := response.Unavailable("error.unavailable").WithMsg(msg)
+	detail := safeText(err, used...)
+	base := response.Unavailable("error.upstream_failed", detail)
 	if len(credentialNeedles(used...)) == 0 {
 		return base // 这一轮没有任何凭据可打码：不必包装，少一层错误链。
 	}
-	return &scrubbedError{msg: msg, inner: base, secrets: used}
+	return &scrubbedError{msg: detail, inner: base, secrets: used}
 }
 
 // safeText 是「错误 → 可公开文本」的唯一实现：打码 + 截断。
