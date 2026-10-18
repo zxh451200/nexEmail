@@ -40,6 +40,28 @@ type credTarget struct {
 	password  string
 }
 
+// String 把口令掩掉：这个结构体常出现在 t.Fatalf 的输出里（`%+v`）。
+// 打印的是测试 fixture 不算真泄漏，但「凭据字段可以随手打印」这个习惯
+// 会一路带进生产代码，而生产代码里同样的 %v 打的是用户真实口令。
+func (c credTarget) String() string {
+	return fmt.Sprintf("{domainID:%s accountID:%s password:***(len=%d)}", c.domainID, c.accountID, len(c.password))
+}
+
+// 这条不是形式：把 String() 删掉它就该红——因为下面这些 Fatalf 都在用 %+v 打印凭据调用。
+func TestCredTargetNeverPrintsPassword(t *testing.T) {
+	const pw = "zzFixturePassw0rd-123456"
+	for _, form := range []string{"%v", "%+v", "%s", "#%v"} {
+		out := fmt.Sprintf(form, credTarget{domainID: "dom-1", accountID: "acct-1", password: pw})
+		if strings.Contains(out, pw) {
+			t.Errorf("形式 %s 把口令打出来了: %s", form, out)
+		}
+	}
+	// 切片形态（测试失败信息里最常见）
+	if out := fmt.Sprintf("%+v", []credTarget{{accountID: "a", password: pw}}); strings.Contains(out, pw) {
+		t.Errorf("切片形态泄漏: %s", out)
+	}
+}
+
 type fakeGW struct {
 	domainID  string
 	accountID string
