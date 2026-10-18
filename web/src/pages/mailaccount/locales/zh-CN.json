@@ -21,8 +21,10 @@
       "displayName": "显示名",
       "quotaMb": "配额 (MB，仅本地台账)",
       "status": "状态",
+      "statusHint": "停用＝清空这个邮箱在上游的登录凭据：邮箱与邮件都保留，不删号，随时可以启用。启用＝把系统保管的那把口令写回去，因此网页端与所有第三方客户端都能重新登录。",
       "lastSyncAt": "最近同步",
-      "provisioned": "开通状态"
+      "provisioned": "开通状态",
+      "userIdNoPerm": "当前账号没有用户列表权限，这里只显示用户 ID"
     },
     "provisioned": {
       "yes": "已开通",
@@ -68,8 +70,7 @@
       "active": "生效中",
       "unnamed": "未命名的变更记录",
       "createdAt": "创建时间",
-      "lastUsedAt": "最近使用",
-      "neverUsed": "从未使用"
+      "updatedAt": "最后更新（失效时间）"
     },
     "alias": {
       "title": "收信别名",

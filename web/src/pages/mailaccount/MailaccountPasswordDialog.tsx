@@ -286,11 +286,12 @@ export function MailaccountPasswordDialog({
                     <dt className="shrink-0 text-muted-foreground">{t('mailaccount.password.createdAt')}</dt>
                     <dd className="num break-words text-foreground">{fmt(row.createdAt, i18n.language) || '-'}</dd>
                   </div>
+                  {/* 这里刻意不显示「最近使用」：后端只把使用时间在 mailaccount.last_used_at 上
+                      （credential.go:153 touchUsed），台账行上的 lastUsedAt 没有任何写入方，
+                      View 也不暴露账号那一列——显示它等于永远显示「从未使用」。 */}
                   <div className="flex min-w-0 gap-1.5">
-                    <dt className="shrink-0 text-muted-foreground">{t('mailaccount.password.lastUsedAt')}</dt>
-                    <dd className="num break-words text-foreground">
-                      {row.lastUsedAt ? fmt(row.lastUsedAt, i18n.language) : t('mailaccount.password.neverUsed')}
-                    </dd>
+                    <dt className="shrink-0 text-muted-foreground">{t('mailaccount.password.updatedAt')}</dt>
+                    <dd className="num break-words text-foreground">{fmt(row.updatedAt, i18n.language) || '-'}</dd>
                   </div>
                 </dl>
               </li>

@@ -15,28 +15,10 @@ import {
   type Maildomain,
   type MaildomainCheckItem,
 } from './api'
+import { kindLabel, parseStoredCheckResult, summarizeCheckItems } from './checkResult'
 
 /** 手机上的操作至少 44px；桌面恢复框架默认尺寸。 */
 const TOUCH = 'min-h-11 min-w-11 md:min-h-0 md:min-w-0'
-
-/** 记录类型是协议名，不翻译；未知 kind 原样显示。 */
-const KIND_LABEL: Record<string, string> = {
-  mx: 'MX',
-  spf: 'SPF',
-  dkim: 'DKIM',
-  dmarc: 'DMARC',
-  ptr: 'PTR',
-  mtasts: 'MTA-STS',
-  tlsrpt: 'TLS-RPT',
-  tlsa: 'DANE/TLSA',
-  smtp: 'SMTP',
-  imap: 'IMAP',
-}
-
-function kindLabel(kind: string): string {
-  const key = (kind ?? '').toLowerCase().replace(/[^a-z]/g, '')
-  return KIND_LABEL[key] ?? kind
-}
 
 function ItemRow({ item }: { item: MaildomainCheckItem }) {
   const { t } = useTranslation()
@@ -143,24 +125,14 @@ export function MaildomainCheckDialog({ open, onOpenChange, domain }: Maildomain
     setAnnounce('')
   }, [open, domain?.id])
 
-  // 优先本次结果，其次该行上次落库的 check_result（同一形状的物品列表 JSON）
+  // 优先本次结果，其次该行上次落库的 check_result（后端存的就是同一形状的物品列表 JSON）
   const items = useMemo<MaildomainCheckItem[]>(() => {
     const fresh = check.data?.items
     if (fresh?.length) return fresh
-    const raw = domain?.checkResult
-    if (!raw) return []
-    try {
-      const parsed: unknown = JSON.parse(raw)
-      const list = Array.isArray(parsed) ? parsed : (parsed as { items?: unknown })?.items
-      return Array.isArray(list) ? (list as MaildomainCheckItem[]) : []
-    } catch {
-      return [] // 落库的是旧格式或残缺 JSON：宁可显示「还没体检」，不猜
-    }
+    return parseStoredCheckResult(domain?.checkResult) ?? []
   }, [check.data, domain])
   const fromHistory = !check.data?.items?.length && items.length > 0
-  const passedCount = items.filter(checkItemPassed).length
-  const missingCount = items.length - passedCount
-  const passRate = items.length > 0 ? Math.round((passedCount / items.length) * 100) : 0
+  const { passed: passedCount, missing: missingCount, passRate } = summarizeCheckItems(items)
   // 后端体检响应只有 {items}；体检时间是落在域名行上的，所以取行数据
   const checkedAt = domain?.checkedAt ?? null
   const loading = check.isPending

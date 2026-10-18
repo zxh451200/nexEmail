@@ -11,6 +11,7 @@ import { Button } from '@/framework/ui/button'
 import { Input } from '@/framework/ui/input'
 import { cn } from '@/lib/utils'
 import { useDeleteMaildomains, useMaildomainList, type Maildomain, type MaildomainQuery } from './api'
+import { parseStoredCheckResult, summarizeCheckItems } from './checkResult'
 import { MaildomainCheckDialog } from './MaildomainCheckDialog'
 import { MaildomainFormDialog } from './MaildomainFormDialog'
 
@@ -80,7 +81,21 @@ export default function MaildomainPage() {
       key: 'checkResult',
       title: t('maildomain.field.checkResult'),
       mobile: 'hidden',
-      render: (r) => <span className="line-clamp-2 max-w-sm">{r.checkResult}</span>,
+      /**
+       * check_result 在后端就是一整坨 JSON 文本（service.go 把 dnscheck 的条目原样落库）。
+       * 以前这一列把它原样印出来：手机上一屏全是转义引号，什么都读不出来。
+       * 现在按后端的 found 汇总成「几项过 / 共几项」，逐条细节在体检抽屉里看。
+       */
+      render: (r) => {
+        const parsed = parseStoredCheckResult(r.checkResult)
+        if (!parsed || parsed.length === 0) return <span className="text-muted-foreground">{t('maildomain.check.noStored')}</span>
+        const s = summarizeCheckItems(parsed)
+        return (
+          <span className={cn('num', s.missing === 0 ? 'text-success' : 'text-foreground')}>
+            {t('maildomain.check.columnSummary', { passed: s.passed, total: s.total })}
+          </span>
+        )
+      },
     },
     {
       key: 'remark',

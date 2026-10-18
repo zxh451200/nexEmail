@@ -1,8 +1,8 @@
 {
   "maildomain": {
     "menu": "Mail domains",
-    "description": "Manage mail domains and check MX / SPF / DKIM / DMARC records",
-    "searchPlaceholder": "Search domain or remark",
+    "description": "Manage mail domains and check MX / SPF / DKIM / DMARC / MTA-STS / TLS-RPT / PTR records",
+    "searchPlaceholder": "Search domain or DKIM selector",
     "empty": "No domains yet",
     "action": {
       "add": "Add domain",
@@ -29,7 +29,9 @@
       "announceResult": "Check finished: {{total}} items, {{passed}} passed, {{missing}} missing or wrong.",
       "failedTitle": "Check failed",
       "empty": "No check results yet",
-      "emptyHint": "Use the button below to run the MX / SPF / DKIM / DMARC checks.",
+      "emptyHint": "Use the button below to run the seven checks: MX / SPF / DKIM / DMARC / MTA-STS / TLS-RPT / PTR.",
+      "columnSummary": "{{passed}}/{{total}} passed",
+      "noStored": "No result",
       "total": "Checks",
       "passCount": "Passed",
       "missingCount": "Missing or wrong",

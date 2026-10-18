@@ -110,7 +110,8 @@ export default function MailaccountPage() {
     {
       key: 'userId',
       title: t('mailaccount.field.userId'),
-      render: (r) => <span className="num text-muted-foreground">{r.userId || '-'}</span>,
+      // 后端 View.userId 是 idgen.ID，未关联用户时序列化为 "0"（不是空串），这里要把 0 显示成占位符
+      render: (r) => <span className="num text-muted-foreground">{r.userId && r.userId !== '0' ? r.userId : '-'}</span>,
     },
     {
       key: 'displayName',
@@ -167,7 +168,12 @@ export default function MailaccountPage() {
           placeholder={t('mailaccount.searchPlaceholder')}
           aria-label={t('common.keyword')}
         />
-        <RemoteSelect className="md:w-44" url="/users" labelKey="nickname" placeholder={t('mailaccount.field.userId')} value={draft.userId as string | undefined} onChange={(v) => setDraft((d) => ({ ...d, userId: v }))} />
+        {/* 「按用户筛」读的是内置的 /users，那条路由要 user:list（modules/system/user/module.go:30）。
+            只有邮箱权限的人在这里看不到这个下拉框——以前它无条件渲染，mock 里一切正常，
+            真机上每次打开筛选条都吃一发 403。 */}
+        <Can perm="user:list">
+          <RemoteSelect className="md:w-44" url="/users" labelKey="nickname" placeholder={t('mailaccount.field.userId')} value={draft.userId as string | undefined} onChange={(v) => setDraft((d) => ({ ...d, userId: v }))} />
+        </Can>
       </FilterBar>
 
       <DataTable

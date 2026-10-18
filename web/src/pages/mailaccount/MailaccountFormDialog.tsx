@@ -10,7 +10,8 @@ import { ResponsiveDialog } from '@/framework/components/ResponsiveDialog'
 import { FormGrid, FormLayout } from '@/framework/components/FormLayout'
 import { Button } from '@/framework/ui/button'
 import { Input } from '@/framework/ui/input'
-import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/framework/ui/form'
+import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from '@/framework/ui/form'
+import { Can } from '@/framework/auth/Can'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/framework/ui/select'
 import { useSaveMailaccount, type Mailaccount, type MailaccountForm } from './api'
 
@@ -41,7 +42,9 @@ const empty: FormValues = {
 function toValues(r: Mailaccount): FormValues {
   return {
     email: r.email,
-    userId: r.userId,
+    // 后端把「没有关联用户」序列化成 idgen.ID 的零值 "0"，不是空串；
+    // 直接塞给 RemoteSelect 会让它去查 id=0 的用户并显示成空白，所以这里还原成未选。
+    userId: r.userId === '0' ? '' : r.userId,
     displayName: r.displayName,
     quotaMb: String(r.quotaMb),
     status: r.status,
@@ -150,9 +153,20 @@ export function MailaccountFormDialog({ open, onOpenChange, editing }: Mailaccou
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>{t('mailaccount.field.userId')}</FormLabel>
-                  <FormControl>
-                    <RemoteSelect url="/users" labelKey="nickname" value={field.value as string} onChange={field.onChange} />
-                  </FormControl>
+                  {/* 下拉框读内置 /users，那条路由要 user:list；只有邮箱权限时不渲染它，
+                      否则每次打开这个抽屉都会吃一发 403（真机上 mock 不会告诉你）。 */}
+                  <Can
+                    perm="user:list"
+                    fallback={
+                      <p className="text-xs text-muted-foreground">
+                        {t('mailaccount.field.userIdNoPerm')} <span className="num">{(field.value as string) || '0'}</span>
+                      </p>
+                    }
+                  >
+                    <FormControl>
+                      <RemoteSelect url="/users" labelKey="nickname" value={field.value as string} onChange={field.onChange} />
+                    </FormControl>
+                  </Can>
                   <FormMessage />
                 </FormItem>
               )}
@@ -203,6 +217,9 @@ export function MailaccountFormDialog({ open, onOpenChange, editing }: Mailaccou
                       <SelectItem value="disabled">{t('mailaccount.status.disabled')}</SelectItem>
                     </SelectContent>
                   </Select>
+                  {/* 这条不是装饰：管理员必须知道「停用」动的是上游的登录凭据，而不是删号。
+                      见 internal/modules/mailaccount/directory.go:117 pushPrincipal。 */}
+                  <FormDescription>{t('mailaccount.field.statusHint')}</FormDescription>
                   <FormMessage />
                 </FormItem>
               )}

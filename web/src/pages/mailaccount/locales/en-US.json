@@ -21,8 +21,10 @@
       "displayName": "Display name",
       "quotaMb": "Quota (MB, local ledger only)",
       "status": "Status",
+      "statusHint": "Disabling clears this mailbox's login credential on the mail service: the mailbox and its messages are kept, the account is not deleted, and you can enable it again at any time. Enabling writes back the password the system keeps, so webmail and every mail client can sign in again.",
       "lastSyncAt": "Last sync",
-      "provisioned": "Provisioning"
+      "provisioned": "Provisioning",
+      "userIdNoPerm": "This account has no access to the user list; only the user ID is shown"
     },
     "provisioned": {
       "yes": "Provisioned",
@@ -68,8 +70,7 @@
       "active": "Live",
       "unnamed": "Unnamed record",
       "createdAt": "Created",
-      "lastUsedAt": "Last used",
-      "neverUsed": "Never used"
+      "updatedAt": "Last updated (revoked at)"
     },
     "alias": {
       "title": "Receive aliases",

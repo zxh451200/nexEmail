@@ -2,6 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { ApiError, api } from '@/framework/request/http'
 import type { AxiosRequestConfig } from 'axios'
 import type { Page, PageQuery } from '@/framework/request/types'
+import type { MaildomainCheckItem } from './checkResult'
 
 export interface Maildomain {
   id: string
@@ -26,32 +27,15 @@ export type MaildomainQuery = PageQuery
 /**
  * POST /maildomains/:id/check 的响应体：`{data:{items:[…]}}`
  * （见 internal/modules/maildomain/handler.go 的 response.OK(c, gin.H{"items": items})）。
- * 单项形状唯一权威：internal/mail/dnscheck.Item 的 {kind, host, expect, found(bool), records[], hint}。
- * 后端没有 pass 字段；mock 已对齐同一形状，所以这里不再兼容第二套字段。
+ * 单项形状的唯一权威是 internal/mail/dnscheck.Item，实现放在 ./checkResult.ts：
+ * {kind, host, expect, found(bool), records(string[] 可能为 null), hint}，没有 pass / name / source。
  */
-export interface MaildomainCheckItem {
-  kind: string
-  host: string
-  expect: string
-  found: boolean
-  records: string[]
-  hint: string
-}
-
-/** 后端只回 {items}（见 internal/modules/maildomain/handler.go 的 Check）；体检时间落在域名行上。 */
 export interface MaildomainCheckResponse {
   items: MaildomainCheckItem[]
 }
 
-/** 体检项是否通过：只看后端的 found。 */
-export function checkItemPassed(item: MaildomainCheckItem): boolean {
-  return item.found === true
-}
-
-/** 体检结果的记录行。 */
-export function checkItemRecords(item: MaildomainCheckItem): string[] {
-  return (item.records ?? []).filter((x) => x.trim() !== '')
-}
+export type { MaildomainCheckItem }
+export { checkItemPassed, checkItemRecords, kindLabel, parseStoredCheckResult, summarizeCheckItems } from './checkResult'
 
 const KEY = ['maildomain'] as const
 

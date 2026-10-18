@@ -1,8 +1,8 @@
 {
   "maildomain": {
     "menu": "邮箱域名",
-    "description": "维护企业邮箱域，并检查 MX / SPF / DKIM / DMARC 等解析记录",
-    "searchPlaceholder": "搜索域名或备注",
+    "description": "维护企业邮箱域，并体检 MX / SPF / DKIM / DMARC / MTA-STS / TLS-RPT / PTR 七类解析记录",
+    "searchPlaceholder": "搜索域名或 DKIM 选择器",
     "empty": "暂无域名",
     "action": {
       "add": "新增域名",
@@ -29,7 +29,9 @@
       "announceResult": "体检完成：共 {{total}} 项，通过 {{passed}} 项，缺失或不一致 {{missing}} 项。",
       "failedTitle": "体检失败",
       "empty": "还没有体检结果",
-      "emptyHint": "用下方按钮跑一次 MX / SPF / DKIM / DMARC 检查。",
+      "emptyHint": "用下方按钮跑一次七项检查：MX / SPF / DKIM / DMARC / MTA-STS / TLS-RPT / PTR。",
+      "columnSummary": "通过 {{passed}}/{{total}} 项",
+      "noStored": "暂无结果",
       "total": "检查项",
       "passCount": "通过",
       "missingCount": "缺失或不一致",
