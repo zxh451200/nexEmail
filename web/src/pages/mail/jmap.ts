@@ -241,10 +241,13 @@ export async function queryEmails(
     'Email/query',
     {
       filter,
-      position: String(page.position),
+      // 实测：Stalwart 的 position 是 i32，按 RFC 8620 发字符串会整条方法直接
+      // `invalidArguments: invalid type: string "0", expected i32`——列表页一片空白就是这么来的。
+      position: page.position,
       limit: page.limit,
       collapseThreads: opts?.collapseThreads ?? true,
       sort: opts?.sort ?? [{ property: 'receivedAt', isDescending: true }],
+      // 同理：calculateTotal 要布尔，发规范里的枚举字符串 "total" 会被拒。
       calculateTotal: true,
     },
     opts,
@@ -297,19 +300,24 @@ export interface SetResponseLike {
   destroyed?: Id[] | null
   notCreated?: Record<string, ProblemDetails> | null
   notUpdated?: Record<string, ProblemDetails> | null
-  notDestroyed?: Id[] | null
+  notDestroyed?: Record<string, ProblemDetails> | null
 }
 
-/** 改关键字（已读 / 标星）：Email/set.update，keywords 传完整对象（RFC 8621 是整体替换） */
+/** 改关键字（已读 / 标星）：Email/set.update。
+ *
+ * `byId` 的值必须是**每封邮件的最终完整关键字表**（用 keywords.ts 的 `applyKeywords` 算），
+ * 不能只发改动的那一个键：实测 Stalwart 对 keywords 是整体替换，发半张表会把标星/已回复抹掉。
+ * 成功形态是 `updated:{<id>:null}`（键在就算成功，值是 null）。
+ */
 export async function setEmailKeywords(
   accountId: Id,
-  ids: Id[],
-  patch: KeywordsPatch,
+  byId: Record<Id, Record<string, boolean>>,
   oldState?: string | null,
 ): Promise<SetResponseLike> {
+  const ids = Object.keys(byId)
   if (ids.length === 0) return {}
   const update: Record<string, Record<string, unknown>> = {}
-  for (const id of ids) update[id] = { keywords: patch }
+  for (const id of ids) update[id] = { keywords: byId[id] }
   return callOne<SetResponseLike>(accountId, 'Email/set', { update, ...(oldState ? { ifInState: oldState } : {}) })
 }
 
@@ -323,12 +331,24 @@ export function flaggedPatch(flagged: boolean): KeywordsPatch {
   return { '\\Flagged': flagged }
 }
 
-/** 移动到某文件夹：Mailbox/set 的 updateEmails（RFC 8621 §5.2.3，一次调用批量改 mailboxIds） */
+/**
+ * 移动到某文件夹：只能用 `Email/set` 改 `mailboxIds`。
+ *
+ * 实测（0.16.26）把移动写成 `Mailbox/set` 的 `updateEmails` 有三种，全都不行：
+ *  - 顶层 `updateEmails:{...}`：服务器**照旧返回 ok 且 oldState==newState，一封都没动**——
+ *    客户端「没抛错」就等于「没移动」，是最坏的一种失败；
+ *  - `update:{<邮箱>: {updateEmails:[...]}}`：`notUpdated` 报 `invalidProperties/updateEmails`
+ *    （这串语义是「该邮箱的信恰好是这些」，不是「把这几封挪进来」）；
+ *  - `update:{<邮箱>: {addEmails:[...]}}`：同样 `invalidProperties/addEmails`。
+ * 而 `Email/set` 的 `mailboxIds` 也是整体替换：给 `{<目标>:true}` 就等于从其它邮箱移出，
+ * 实测 `updated:{<id>:null}` 且信件真的落在目标邮箱。失败照样躺在按**邮件 id** 键的
+ * `notUpdated` 里，所以判定口径和改关键字共用一条。
+ */
 export async function moveEmails(accountId: Id, ids: Id[], toMailboxId: Id): Promise<SetResponseLike> {
   if (ids.length === 0) return {}
-  return callOne<SetResponseLike>(accountId, 'Mailbox/set', {
-    updateEmails: { [toMailboxId]: ids },
-  })
+  const update: Record<string, Record<string, unknown>> = {}
+  for (const id of ids) update[id] = { mailboxIds: { [toMailboxId]: true } }
+  return callOne<SetResponseLike>(accountId, 'Email/set', { update })
 }
 
 export async function destroyEmails(accountId: Id, ids: Id[]): Promise<SetResponseLike> {

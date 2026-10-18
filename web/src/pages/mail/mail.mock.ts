@@ -11,12 +11,43 @@
  */
 import { defineMock, genId, mockError } from '@/framework/request/mock'
 import type { Email, EmailAddress, Id, JmapRequest, JmapResponse, Mailbox, VacationResponse } from './api'
+import { hasKeyword, KW_SEEN } from './keywords'
 
 const ACCOUNT_ID = 'acct-nexmail-1'
 const BASE = '/api/v1'
 const NOW = Date.parse('2026-03-20T09:30:00.000Z')
 
 const iso = (offsetMs: number) => new Date(NOW - offsetMs).toISOString()
+
+/**
+ * 落库形式的关键字表：真机实测 Stalwart 把系统关键字存成 `$xxx`（写 `\Seen` 读回 `$seen`），
+ * 而且 `Email/set.update.keywords` 是**整体替换**、`mailboxIds` 也是。
+ * mock 要是继续按「合并 + 保留 `\Seen`」演，界面在 mock 下一切正常、上真机就变成
+ * 「所有信都是未读、点标星会把已读洗掉」——这份 mock 是第二个契约，它得跟着服务器变。
+ */
+const STORED_FORM: Record<string, string> = {
+  '\\Seen': '$seen',
+  '\\Flagged': '$flagged',
+  '\\Answered': '$answered',
+  '\\Forwarded': '$forwarded',
+  '\\Draft': '$draft',
+}
+
+function storedKeywords(kw: Record<string, boolean | null | undefined> | undefined): Record<string, boolean> {
+  const out: Record<string, boolean> = {}
+  for (const [name, on] of Object.entries(kw ?? {})) {
+    if (on !== true) continue
+    out[STORED_FORM[name] ?? name] = true
+  }
+  return out
+}
+
+/** 服务器不认识的 Email/query 筛选条件名——mock 用它把同一堵墙演出来。 */
+class UnsupportedFilterError extends Error {
+  constructor(readonly filterName: string) {
+    super(`unsupportedFilter: ${filterName}`)
+  }
+}
 
 const MB = {
   inbox: 'mb-inbox',
@@ -92,7 +123,7 @@ function email(o: {
     receivedAt: at,
     sentAt: at,
     size: o.text.length + o.html.length + att.reduce((s, a) => s + a.size, 0) + 512,
-    keywords: { '\\Seen': o.seen !== false, '\\Flagged': !!o.flagged, ...(o.answered ? { '\\Answered': true } : {}) },
+    keywords: storedKeywords({ '\\Seen': o.seen !== false, '\\Flagged': !!o.flagged, ...(o.answered ? { '\\Answered': true } : {}) }),
     textBody: [{ partId: textPartId, blobId: `blob-${o.id}-text`, size: o.text.length, type: 'text/plain' }],
     htmlBody: [{ partId: htmlPartId, blobId: `blob-${o.id}-html`, size: o.html.length, type: 'text/html' }],
     attachments: [...att, ...inline].map((a) => ({ ...a, cid: (a as { cid?: string }).cid ?? null })),
@@ -376,24 +407,30 @@ function dispatch(method: string, args: Record<string, unknown>): Record<string,
       return { accountId, queryState: mailboxesState, total: list.length, position: 0, ids: list.map((mb) => mb.id), canCalculateUpdatesFromResult: false }
     }
     case 'Mailbox/set': {
-      const updateEmails = args.updateEmails as Record<string, Id[]> | undefined
-      if (updateEmails) {
-        for (const [box, ids] of Object.entries(updateEmails)) {
-          for (const id of ids) {
-            const e = alive(id)
-            if (e) e.mailboxIds = { [box]: true }
-          }
-        }
-        emailState = nextState()
-        return { accountId, oldState: emailState, newState: emailState, created: {}, updated: {}, destroyed: [], notCreated: {}, notDestroyed: [] }
-      }
+      // 实测：顶层 `updateEmails` 服务器**根本不认**，照旧回 ok 且 oldState==newState、
+      // 一封都没动。mock 必须演成一样，否则「移动」这种写法在本地永远测不出问题。
+      const ignoredTopLevel = args.updateEmails as Record<string, Id[]> | undefined
       const update = args.update as Record<string, Record<string, unknown>> | undefined
+      const notUpdated: Record<string, unknown> = {}
       if (update) {
         for (const [id, patch] of Object.entries(update)) {
           const mb = mailboxes.find((x) => x.id === id)
-          if (mb) Object.assign(mb, patch)
+          if (!mb) continue
+          // 这三个级联属性真机一律拒（invalidProperties，键在 notUpdated 里、按邮箱 id 键）
+          const bad = ['updateEmails', 'addEmails', 'removeEmails'].filter((k) => patch[k] !== undefined)
+          if (bad.length > 0) {
+            notUpdated[id] = { type: 'invalidProperties', description: 'Invalid property or value.', properties: bad }
+            const rest = { ...patch }
+            for (const k of bad) delete rest[k]
+            if (Object.keys(rest).length > 0) Object.assign(mb, rest)
+            continue
+          }
+          Object.assign(mb, patch)
         }
         mailboxesState = nextState()
+      }
+      if (ignoredTopLevel) {
+        return { accountId, oldState: mailboxesState, newState: mailboxesState, created: {}, updated: {}, destroyed: [], notCreated: {}, notDestroyed: [] }
       }
       const created: Record<string, unknown> = {}
       const create = args.create as Record<string, Record<string, unknown>> | undefined
@@ -405,7 +442,7 @@ function dispatch(method: string, args: Record<string, unknown>): Record<string,
         }
         mailboxesState = nextState()
       }
-      return { accountId, oldState: mailboxesState, newState: mailboxesState, created, updated: {}, destroyed: [], notCreated: {}, notDestroyed: [] }
+      return { accountId, oldState: mailboxesState, newState: mailboxesState, created, updated: {}, notUpdated, destroyed: [], notCreated: {}, notDestroyed: [] }
     }
     case 'Email/query': {
       const res = queryEmails(args)
@@ -508,10 +545,10 @@ function refreshCounters() {
   for (const mb of mailboxes) {
     const inBox = emails.filter((e) => e.mailboxIds?.[mb.id])
     mb.totalEmails = inBox.length
-    mb.unreadEmails = inBox.filter((e) => e.keywords?.['\\Seen'] !== true).length
+    mb.unreadEmails = inBox.filter((e) => !hasKeyword(e.keywords, KW_SEEN)).length
     const threads = new Set(inBox.map((e) => e.threadId))
     mb.totalThreads = threads.size
-    mb.unreadThreads = new Set(inBox.filter((e) => e.keywords?.['\\Seen'] !== true).map((e) => e.threadId)).size
+    mb.unreadThreads = new Set(inBox.filter((e) => !hasKeyword(e.keywords, KW_SEEN)).map((e) => e.threadId)).size
   }
 }
 
@@ -521,15 +558,21 @@ function queryEmails(args: Record<string, unknown>) {
   const limit = Number(args.limit ?? 20)
   const collapse = args.collapseThreads !== false
 
+  // 实测：这些条件名 Stalwart 一个都不认，直接回方法层 `unsupportedFilter`（整条 query 没结果）。
+  // 写成「不认识就当没写」的宽容 mock 会让 bug 一路活到真机，所以这里照服务器一样拒。
+  for (const bad of ['unseen', 'flagged', 'attached', 'isUnread', 'keywords', 'NOT']) {
+    if (filter[bad] !== undefined) throw new UnsupportedFilterError(bad)
+  }
+
   let list = emails.filter((e) => (filter.inMailbox ? !!e.mailboxIds?.[String(filter.inMailbox)] : true))
   if (Array.isArray(filter.inMailboxOtherThan)) {
     const skip = new Set(filter.inMailboxOtherThan.map(String))
     list = list.filter((e) => !Object.keys(e.mailboxIds ?? {}).some((k) => skip.has(k)))
   }
-  if (filter.unseen === true) list = list.filter((e) => e.keywords?.['\\Seen'] !== true)
-  if (filter.unseen === false) list = list.filter((e) => e.keywords?.['\\Seen'] === true)
-  if (filter.flagged === true) list = list.filter((e) => e.keywords?.['\\Flagged'] === true)
-  if (filter.attached === true || filter.hasAttachment === true) list = list.filter((e) => (e.attachments ?? []).length > 0)
+  if (typeof filter.hasKeyword === 'string') list = list.filter((e) => hasKeyword(e.keywords, filter.hasKeyword as string))
+  if (typeof filter.notKeyword === 'string') list = list.filter((e) => !hasKeyword(e.keywords, filter.notKeyword as string))
+  if (filter.hasAttachment === true) list = list.filter((e) => (e.attachments ?? []).length > 0)
+  if (filter.hasAttachment === false) list = list.filter((e) => (e.attachments ?? []).length === 0)
   if (filter.inThread) list = list.filter((e) => e.threadId === String(filter.inThread))
   const kw = String(filter.text ?? filter.body ?? filter.subject ?? '').trim().toLowerCase()
   if (kw) {
@@ -619,7 +662,7 @@ function setEmail(args: Record<string, unknown>, accountId: Id) {
           .filter((p) => p.type && !String(p.type).startsWith('multipart') && !String(p.type).startsWith('text'))
           .map((p) => ({ blobId: String(p.blobId), type: String(p.type), name: String(p.name ?? 'attachment'), size: Number(p.size ?? 0) })),
       })
-      e.keywords = { ...(e.keywords ?? {}), ...((body.keywords as Record<string, boolean> | undefined) ?? {}) }
+      e.keywords = storedKeywords({ ...(e.keywords ?? {}), ...((body.keywords as Record<string, boolean> | undefined) ?? {}) })
       e.receivedAt = new Date().toISOString()
       e.sentAt = e.receivedAt
       // 保留客户端给的 partId：真实服务器不会替正文部件重新编号
@@ -656,15 +699,16 @@ function setEmail(args: Record<string, unknown>, accountId: Id) {
         continue
       }
       if (patch.keywords) {
-        // 与 Stalwart 一致：keywords 走合并语义，true 加 / false 与 null 去
-        const next = { ...(e.keywords ?? {}) }
-        for (const [k, v] of Object.entries(patch.keywords as Record<string, boolean | null>)) {
-          if (v === null || v === false) delete next[k]
-          else next[k] = true
-        }
-        e.keywords = next
+        // 实测：Stalwart 对 keywords 是**整体替换**（发半张表就把其余关键字抹掉），
+        // 并且落库成 `$xxx` 形式。之前这里演的是合并语义，于是「点已读顺手取消标星」
+        // 这种真机行为在 mock 下永远测不出来——现在照服务器改。
+        e.keywords = storedKeywords(patch.keywords as Record<string, boolean | null>)
       }
-      if (patch.mailboxIds) e.mailboxIds = patch.mailboxIds as Record<Id, boolean>
+      if (patch.mailboxIds) {
+        const wanted = patch.mailboxIds as Record<string, boolean>
+        // 同样是整体替换，且实测 `{a:false,b:true}` 的结果是 `{b:true}`：false 不留在表里
+        e.mailboxIds = Object.fromEntries(Object.entries(wanted).filter(([, on]) => on === true))
+      }
       if (patch.subject !== undefined) e.subject = String(patch.subject)
       const patchBV = patch.bodyValues as Record<string, { partId?: string; value?: string }> | undefined
       if (patchBV) {
@@ -736,7 +780,7 @@ function submissionSet(args: Record<string, unknown>, accountId: Id) {
     }
     // 草稿移出 Drafts、进 Sent
     draft.mailboxIds = { [MB.sent]: true }
-    draft.keywords = { ...(draft.keywords ?? {}), '\\Seen': true }
+    draft.keywords = storedKeywords({ ...(draft.keywords ?? {}), '\\Seen': true })
     created[cid] = { id: `sub-${genId().slice(-8)}`, emailId: draft.id, identityId: body.identityId, queueId: `1${genId().slice(0, 6)}`, status: 'pending' }
     lastCreatedDraftIds[cid] = draft.id
 
@@ -753,7 +797,7 @@ function submissionSet(args: Record<string, unknown>, accountId: Id) {
         const e = resolveDraft(ref)
         if (!e) continue
         if (patch.mailboxIds) e.mailboxIds = patch.mailboxIds as Record<Id, boolean>
-        if (patch.keywords) e.keywords = { ...(e.keywords ?? {}), ...(patch.keywords as Record<string, boolean>) }
+        if (patch.keywords) e.keywords = storedKeywords(patch.keywords as Record<string, boolean | null>)
       }
     }
   }
@@ -876,6 +920,8 @@ defineMock([
         try {
           return [method, dispatch(method, args ?? {}), callId]
         } catch (e) {
+          // 与真机一致：不认识的筛选条件回方法层 unsupportedFilter，而不是把结果悄悄清空
+          if (e instanceof UnsupportedFilterError) return [method, { type: 'unsupportedFilter', description: e.filterName }, callId]
           return [method, { type: 'serverError', detail: e instanceof Error ? e.message : String(e) }, callId]
         }
       })

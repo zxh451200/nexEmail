@@ -14,21 +14,66 @@ export const KW_ANSWERED = '\\Answered'
 export const KW_FORWARDED = '\\Forwarded'
 export const KW_JUNK = '$junk'
 
+/**
+ * 实测（Stalwart 0.16.26）：写进 `\Seen` 之后 `Email/get` 读回来是 `$seen`——
+ * 服务器把规范里的 `\Xxx` 系统关键字改存成 `$xxx`（`\Flagged`→`$flagged`、
+ * `\Answered`→`$answered`、`\Forwarded`→`$forwarded`，连 `$Important` 也压成 `$important`）。
+ * 读侧只认 `\Seen` 的后果不是「少一个标签」而是**每封信都显示未读、标星点了没反应**，
+ * 因为界面上的已读判定永远是 false。所以读的时候两种名字都要认，写的时候统一用 `\` 形式，
+ * 让服务器自己去归一（实测两种写法落库后是同一个键）。
+ */
+export const KW_STORED_FORM: Record<string, string> = {
+  [KW_SEEN]: '$seen',
+  [KW_FLAGGED]: '$flagged',
+  [KW_ANSWERED]: '$answered',
+  [KW_FORWARDED]: '$forwarded',
+}
+
+/** 某个规范关键字在这封邮件上到底有没有——`\Xxx` 与服务器存的 `$xxx` 都算。 */
+export function hasKeyword(keywords: Keywords | undefined, canonical: string): boolean {
+  if (!keywords) return false
+  return keywords[canonical] === true || keywords[KW_STORED_FORM[canonical]] === true
+}
+
+/**
+ * 算出**完整的**目标关键字表。
+ *
+ * 必须发完整映射：实测 Stalwart 对 `Email/set.update.keywords` 是**整体替换**，不是
+ * RFC 8621 说的增量合并——只发 `{"\\Seen":true}` 会把 `$flagged` 等其余关键字一并抹掉，
+ * 用户点「标为已读」就顺手取消了标星。这里以当前表为底，按 patch 增删，并把服务器存过的
+ * `$xxx` 归一回 `\Xxx`（同一个标记不许两种名字并存），未知关键字原样保留。
+ */
+export function applyKeywords(current: Keywords | undefined, patch: Record<string, boolean | null>): Record<string, boolean> {
+  const storedToCanonical = new Map<string, string>()
+  for (const [canonical, stored] of Object.entries(KW_STORED_FORM)) storedToCanonical.set(stored, canonical)
+  const out: Record<string, boolean> = {}
+  for (const [name, on] of Object.entries(current ?? {})) {
+    if (on !== true) continue
+    out[storedToCanonical.get(name) ?? name] = true
+  }
+  for (const [name, on] of Object.entries(patch)) {
+    const canonical = storedToCanonical.get(name) ?? name
+    if (on === true) out[canonical] = true
+    else delete out[canonical]
+  }
+  return out
+}
+
 export function isUnread(email: Email | undefined): boolean {
-  return !!email && email.keywords?.[KW_SEEN] !== true
+  return !!email && !hasKeyword(email.keywords, KW_SEEN)
 }
 
 export function isFlagged(email: Email | undefined): boolean {
-  return !!email && email.keywords?.[KW_FLAGGED] === true
+  return !!email && hasKeyword(email.keywords, KW_FLAGGED)
 }
 
 /** 邮件关键字标签：标星 / 已回复 / 已转发 / 垃圾 */
 export function keywordsLabel(keywords: Keywords | undefined, t: (key: string) => string): string[] {
   const out: string[] = []
   if (!keywords) return out
-  if (keywords[KW_FLAGGED]) out.push(t('mail.tag.flagged'))
-  if (keywords[KW_ANSWERED]) out.push(t('mail.tag.answered'))
-  if (keywords[KW_FORWARDED]) out.push(t('mail.tag.forwarded'))
+  if (hasKeyword(keywords, KW_FLAGGED)) out.push(t('mail.tag.flagged'))
+  if (hasKeyword(keywords, KW_ANSWERED)) out.push(t('mail.tag.answered'))
+  if (hasKeyword(keywords, KW_FORWARDED)) out.push(t('mail.tag.forwarded'))
   if (keywords[KW_JUNK]) out.push(t('mail.tag.junk'))
   return out
 }

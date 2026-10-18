@@ -53,6 +53,25 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 | session 取址 | `GET {base}/.well-known/jmap` 实测 **307 跳到 `{base}/jmap/session`**；代理跟跳（同主机校验），两处都拿得到同一份文档 |
 | 默认 HTTP 监听 | 装机后默认监听 **8080**——正好撞上开发机上已在跑的后台。`STALWART_*` 环境变量**改不动它**，必须用 `x:NetworkListener/set` 改 store 里的配置再重启（联调时先确认这一点，别把别人的端口占了） |
 
+### 数据面写路径与查询的实测形状（2026-10-19 补，同样是 0.16.26 单机）
+
+这五条都是「mock 演得过好、真机直接翻车」的那类，前端 `web/src/pages/mail/` 已按此实现，改客户端前先读这张表：
+
+| 项 | 实测结论 |
+|---|---|
+| `Email/query` 的 `position` | 必须是**整数**。按 RFC 8620 发字符串 `"0"` 会被整条拒掉：`invalidArguments: invalid type: string "0", expected i32`，界面表现是列表全空。`calculateTotal` 同理要**布尔**，发规范里的 `"total"` 一样被拒 |
+| `Email/query` 的筛选条件名 | 认：`inMailbox` `inMailboxOtherThan` `inThread` `hasKeyword` `notKeyword` `all/some/noneInThreadHaveKeyword` `hasAttachment` `from` `to` `cc` `subject` `body` `text` `after` `before`。**不认**（→ 方法层 `unsupportedFilter`，整条 query 没有结果）：`unseen` `flagged` `attached` `isUnread` `keywords` `NOT`。所以「只看未读」只能写 `notKeyword:"\\Seen"` |
+| `keywords` 写语义 | **整体替换**，不是 RFC 8621 说的增量合并：`Email/set.update.keywords:{"\\Seen":true}` 会把 `$flagged` 等其余关键字全抹掉。客户端必须先读当前表、算出完整目标表再发（`keywords.ts` 的 `applyKeywords`），拿不到底数就不发 |
+| 关键字键名归一 | 写 `\Seen` 读回来是 **`$seen`**（`\Flagged`→`$flagged`、`\Answered`→`$answered`、`\Forwarded`→`$forwarded`、`\Draft`→`$draft`，`$Important`→`$important`；未知关键字如 `$JmapDraft` 原样保留）。读侧两种名字都要认，否则**每封信都显示未读**；写侧统一用 `\` 形式即可（实测两种写法落库同一个键） |
+| 移动邮件 | **只有 `Email/set` 改 `mailboxIds` 真的能移动**（`mailboxIds` 也是整体替换，`{a:false,b:true}` 的结果就是 `{b:true}`）。`Mailbox/set` 三条路全废：顶层 `updateEmails` 被**完全忽略**（回 ok 且 `oldState==newState`，一封都没动，客户端读到的是「成功」）；`update:{邮箱:{updateEmails:[...]}}` 与 `addEmails` 都回 `notUpdated:{邮箱:{type:"invalidProperties",properties:[…]}}`（失败按**邮箱 id** 键，不是邮件 id） |
+| `ifInState` 冲突 | **方法层** `["error",{type:"stateMismatch"}]`，不是对象级的 `notUpdated`；state 匹配时正常回 set 响应。`Email/set` 与 `Mailbox/set` 都一样 |
+| 部分成功 | 一次 set 里 create/update/destroy 各自记账：`created.good` + `updated.x` + `notCreated.bad` + `notDestroyed.zzz` 可以同时出现，方法层照旧 ok。`notDestroyed` 是 `{id:{type:"notFound"}}` 对象，不是 id 数组；**乱写的 id 会被服务器改写后回传**（`zzzzzznotexist`→`jzzzznotexist`），所以判定只能按「目标 id 有没有出现在成功键里」，不要拿失败键名去对号 |
+| 创建引用 | `created` 的值是 `{id,threadId,blobId,size}` 对象；`EmailSubmission/set.create.emailId:"#别名"` 可用；但 `Email/set.update` 里用 `#别名` 当键 **不支持**（`notUpdated:{"#n1":{type:"notFound"}}`） |
+| 级联参数 | 引用不存在的对象时**静默忽略**（`onStateChangeDestroyEmail:["坏id"]` 照旧回 `updated` 成功），所以 mock 演成「级联总是成功」是对的。`EmailSubmission/set` 的 `identityId` 无效时失败落在 `notCreated` 里按别名键 |
+| 上游错误详情会回显请求体 | 参数解析失败时上游直接回 HTTP 400 `urn:ietf:params:jmap:error:notRequest`，`detail` 里**原样带上整个请求 JSON**。凭据不在体里（Basic 头由代理注入），而且代理 `forward` 是原样流式转发、不把响应体写进日志（`internal/mail/jmap/handlers.go`），所以这份回显只回到发起者自己手里——但排查时**别把这类响应体贴进工单或日志**，里面是完整的草稿正文 |
+
+**还没验到的**（别再当成已知）：这台实例卡在 bootstrap 模式（`x:Domain/*` 一律 `forbidden: server is in bootstrap mode`），只有一个没有邮件地址的 admin 账号，因此 `Identity/set` 建不出身份（`E-mail address not configured for this account`），**发信后的级联**（`onSuccessUpdateEmail` 把草稿挪出 Drafts）没能在真机上跑通；同时它的搜索索引是坏的（任何 `Email/query` 都回 `serverUnavailable`，日志 `Account ID must be specified before other filters`），所以「`hasKeyword/notKeyword` 的值到底按 `\Seen` 还是 `$seen` 匹配」也只有推断（写侧两种名字落同一个键）没有实测。这两条要在一台**完成初始化、有真实邮箱账号**的 Stalwart 上补。
+
 运行期可调项走「参数管理」（表 `sys_config`，改完即生效，无需重启）：
 
 | key | 默认 | 作用 |

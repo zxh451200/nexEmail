@@ -17,12 +17,14 @@ import { cn } from '@/lib/utils'
 import {
   accountIdFromSession,
   addressesText,
+  applyKeywords,
   displayNameOf,
   firstUsableAccount,
   formatBytes,
   formatReceivedAt,
   isFlagged,
   isUnread,
+  KW_SEEN,
   roleKeyOfMailbox,
   sessionHasCapability,
   setWriteFailed,
@@ -245,8 +247,11 @@ export default function MailPage() {
   const filterCondition = useMemo(() => {
     if (!mailboxId) return null
     const cond: Record<string, unknown> = { inMailbox: mailboxId }
-    if (filters.unreadOnly) cond.unseen = true
-    if (filters.hasAttachment) cond.attached = true
+    // 条件名必须是服务器认的那些：实测 `unseen` / `attached` / `isUnread` / `keywords` / `NOT`
+    // 一律 `unsupportedFilter`，而且它是**方法层错误**——整条 query 直接没结果，
+    // 界面表现是「勾了只看未读就什么都没有」，看不出是筛选条件写错了。
+    if (filters.unreadOnly) cond.notKeyword = KW_SEEN
+    if (filters.hasAttachment) cond.hasAttachment = true
     if (filters.from.trim()) cond.from = filters.from.trim()
     if (filters.after) cond.after = filters.after
     if (filters.before) cond.before = filters.before
@@ -420,12 +425,46 @@ export default function MailPage() {
    * 乐观翻转后再被服务端拒绝就会得到「界面上已读、刷新后又变未读」的假象。
    * 这里照原样刷新列表，成功保持静默，只在真没写进去时给一条可见的失败提示——
    * 否则用户的观感就是「点了没反应」。
+   *
+   * 第二件必须做的事：发**完整的**关键字表。实测 Stalwart 对 `Email/set.update.keywords`
+   * 是整体替换，只发改动的那一个键会把这封信其余关键字（标星、已回复）一起抹掉。
+   * 所以每封邮件的当前关键字要先拿到；拿不到就不发（宁可可重试地报一次失败，
+   * 也不发一张没底数的表过去把数据洗掉）。
    */
   const patchKeywords = async (ids: string[], patch: KeywordsPatch) => {
     if (!accountId || ids.length === 0) return
+    const known = new Map<string, Record<string, boolean>>()
+    for (const id of ids) {
+      const e = emailById.get(id) ?? threadCache[id]
+      if (e?.keywords) known.set(id, e.keywords)
+    }
+    const missing = ids.filter((id) => !known.has(id))
+    if (missing.length > 0) {
+      try {
+        const got = await getEmails(accountId, missing, { properties: ['id', 'keywords'], fetchBodyValues: false })
+        for (const e of got) known.set(e.id, e.keywords ?? {})
+      } catch {
+        // 底数取不到就当这几封没有证据，下面统一按失败交代，不静默
+      }
+    }
+    const byId: Record<string, Record<string, boolean>> = {}
+    const noBaseline: string[] = []
+    for (const id of ids) {
+      const kw = known.get(id)
+      if (!kw) {
+        noBaseline.push(id)
+        continue
+      }
+      byId[id] = applyKeywords(kw, patch)
+    }
+    const targets = Object.keys(byId)
+    if (targets.length === 0) {
+      toast.error(t('mail.toast.markFailed', { total: ids.length }))
+      return
+    }
     let res: SetResponseLike
     try {
-      res = await setEmailKeywords(accountId, ids, patch)
+      res = await setEmailKeywords(accountId, byId)
     } catch {
       // 整个请求都没回来（网络 / problem）：同样要说出来，别静默
       await refresh()
@@ -433,10 +472,10 @@ export default function MailPage() {
       return
     }
     await refresh()
-    const failed = failedUpdateIds(res, ids)
+    const failed = [...noBaseline, ...failedUpdateIds(res, targets)]
     if (failed.length === 0) return
     toast.error(
-      failed.length === ids.length
+      failed.length >= ids.length
         ? t('mail.toast.markFailed', { total: ids.length })
         : t('mail.toast.markPartial', { total: ids.length, failed: failed.length }),
     )

@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createdIdOf, exceedsAttachmentLimit, firstUsableAccount, isFlagged, isUnread, keywordsLabel, sessionHasCapability, setWriteFailed, vacationSetOutcome } from './keywords.ts'
+import { applyKeywords, createdIdOf, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, sessionHasCapability, setWriteFailed, vacationSetOutcome } from './keywords.ts'
 
 const idt = (k: string) => k
 
@@ -129,4 +129,50 @@ test('边界：别人的失败不算到我头上，脏数据不放行', () => {
   // 只填空白的 accountId 是脏数据：不能当可用行（否则进页面就是一片 403）
   const dirty = { id: '1', email: 'a@x.test', stalwartAccountId: '   ', provisioned: true, displayName: '', quotaMb: 0, status: '1' }
   assert.equal(firstUsableAccount([dirty]), undefined)
+})
+
+test('读侧认服务器实际存的 $seen/$flagged（实测写 \Seen 读回 $seen）', () => {
+  // 真机读回来的形状：系统关键字是 $xxx。只认 \Seen 的话每封信都判成未读。
+  const stored = { id: 'e1', keywords: { $seen: true, $flagged: true } }
+  assert.equal(isUnread(stored), false, '$seen 必须算已读')
+  assert.equal(isFlagged(stored), true, '$flagged 必须算标星')
+  // 规范形状同样要认（别的实现/别的版本可能原样回传）
+  assert.equal(isUnread({ id: 'e2', keywords: { [KW_SEEN]: true } }), false)
+  assert.equal(isFlagged({ id: 'e3', keywords: { [KW_FLAGGED]: true } }), true)
+  // 两种名字都没有才是真未读 / 没标星——这条是上面两条的靶子：
+  // 若把 hasKeyword 写成「键存在就算」，这里必须红。
+  assert.equal(isUnread({ id: 'e4', keywords: { $seen: false, [KW_SEEN]: false } }), true)
+  assert.equal(isFlagged({ id: 'e5', keywords: { $seen: true } }), false)
+  assert.equal(hasKeyword(undefined, KW_SEEN), false)
+  assert.equal(hasKeyword({ $JmapDraft: true }, KW_SEEN), false)
+})
+
+test('写关键字必须发完整表：只发改动的那一个键会把它的关键字洗掉（实测服务器是整体替换）', () => {
+  // 底子是服务器存过的 $xxx 形式
+  const current = { $seen: true, $flagged: true, $custom: true }
+
+  const seenOnly = applyKeywords(current, { [KW_SEEN]: false })
+  // 取消已读：标星与自定义关键字必须原样还在
+  assert.deepEqual(seenOnly, { [KW_FLAGGED]: true, $custom: true })
+  // 反向的靶子：如果实现退化成「直接发 patch」，标星就没了——这条会红
+  assert.equal(seenOnly[KW_FLAGGED], true)
+
+  const unflag = applyKeywords(current, { [KW_FLAGGED]: false })
+  assert.deepEqual(unflag, { [KW_SEEN]: true, $custom: true })
+
+  // 加标星时不能顺手把已读抹掉
+  assert.deepEqual(applyKeywords({ $seen: true }, { [KW_FLAGGED]: true }), { [KW_SEEN]: true, [KW_FLAGGED]: true })
+
+  // $xxx 归一回 \Xxx：同一个标记不许两种名字并存，否则下次替换会漏一个
+  const normalized = applyKeywords({ $seen: true, [KW_SEEN]: false }, { [KW_FLAGGED]: true })
+  assert.deepEqual(normalized, { [KW_SEEN]: true, [KW_FLAGGED]: true })
+
+  // patch 里用服务器名也认（调用方可能把读到的键名直接传回来）
+  assert.deepEqual(applyKeywords({ $flagged: true }, { $seen: false }), { [KW_FLAGGED]: true })
+
+  // 未知关键字原样保留，大小写不动：$JmapDraft 不是系统关键字，归一会把它弄丢
+  assert.deepEqual(applyKeywords({ $JmapDraft: true, Important: true }, { [KW_SEEN]: true }), { $JmapDraft: true, Important: true, [KW_SEEN]: true })
+
+  // 空底子 + 空 patch ⇒ 空表，而不是 undefined
+  assert.deepEqual(applyKeywords(undefined, {}), {})
 })
