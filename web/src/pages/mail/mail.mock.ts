@@ -587,6 +587,9 @@ function setEmail(args: Record<string, unknown>, accountId: Id) {
   }
   const created: Record<string, unknown> = {}
   const updated: Record<string, unknown> = {}
+  // 实测：对象级失败只能放 notUpdated；放进 updated 就等于 mock 比真机宽松，
+  // 前端「按 updated 的键判成功」的写法在开发态永远练不到真机那条路径。
+  const notUpdated: Record<string, unknown> = {}
   const destroyed: Id[] = []
   const notCreated: Record<string, unknown> = {}
   const notDestroyed: Id[] = []
@@ -649,7 +652,7 @@ function setEmail(args: Record<string, unknown>, accountId: Id) {
     for (const [id, patch] of Object.entries(update)) {
       const e = alive(id)
       if (!e) {
-        updated[id] = { type: 'notFound' }
+        notUpdated[id] = { type: 'notFound' }
         continue
       }
       if (patch.keywords) {
@@ -674,7 +677,8 @@ function setEmail(args: Record<string, unknown>, accountId: Id) {
           if (e.htmlBody?.some((part) => part.partId === key)) e._htmlValue = value
         }
       }
-      updated[id] = true
+      // 实测成功形态：updated 的键存在即算成功，值是 null（不是 true、不是对象）
+      updated[id] = null
     }
   }
 
@@ -699,6 +703,7 @@ function setEmail(args: Record<string, unknown>, accountId: Id) {
     updated,
     destroyed,
     notCreated,
+    notUpdated,
     notDestroyed,
   }
 }
