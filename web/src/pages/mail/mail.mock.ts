@@ -519,16 +519,22 @@ function dispatch(method: string, args: Record<string, unknown>): Record<string,
         }
       }
       const updated: Record<string, unknown> = {}
+      const notUpdated: Record<string, unknown> = {}
       if (update) {
         for (const [id, body] of Object.entries(update)) {
-          if (id !== vacation.id) continue
+          if (id !== vacation.id) {
+            // 实测：对象级的错不会让方法失败，而是躺在 notUpdated 里按那个 id 键。
+            // 之前这里是 `continue`——写错 id 的客户端在 mock 下静默“成功”，真机才知道没写进去。
+            notUpdated[id] = { type: 'notFound' }
+            continue
+          }
           vacation = { ...vacation, ...body }
           // 实测成功形态：`updated:{singleton:null}`——值是 null 而不是对象。
           // mock 若这里给 true，前端「按键判定」的写法在开发态就练不到（真机上一片成功会被读成失败）。
           updated[id] = null
         }
       }
-      return { accountId, oldState: mailboxesState, newState: nextState(), created, updated, destroyed: [], notCreated: {}, notUpdated: {}, notDestroyed: [] }
+      return { accountId, oldState: mailboxesState, newState: nextState(), created, updated, destroyed: [], notCreated: {}, notUpdated, notDestroyed: [] }
     }
     case 'EmailSubmission/get': {
       return { accountId, state: emailState, list: [], notFound: [] }
