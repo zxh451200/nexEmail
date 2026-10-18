@@ -1,6 +1,6 @@
 /**
  * token 式多收件人输入（ chips 形式）。
- * 补全查 NexAdmin 后台用户（GET /users?keyword=），内部自用，不实现 JMAP Contacts。
+ * 补全查邮箱台账（GET /mail/recipients），内部自用，不实现 JMAP Contacts。
  * 自己实现而不用 RemoteSelect：RemoteSelect 是「选一个/多个已有记录」的下拉，
  * 收件人需要「允许手输任意地址 + 键盘回车成 chips + 逗号/空格分隔粘贴多个」，语义不一样。
  */
@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
-import { searchDirectoryUsers, type DirectoryUser, type EmailAddress } from './api'
+import { searchRecipients, type EmailAddress, type Recipient } from './api'
 
 export interface RecipientsInputProps {
   value: EmailAddress[]
@@ -53,7 +53,7 @@ export function RecipientsInput({ value, onChange, label, placeholder, id, disab
   const [draft, setDraft] = useState('')
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
-  const [pendingUsers, setPendingUsers] = useState<DirectoryUser[]>([])
+  const [pendingUsers, setPendingUsers] = useState<Recipient[]>([])
   const [loading, setLoading] = useState(false)
   const boxRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -69,9 +69,9 @@ export function RecipientsInput({ value, onChange, label, placeholder, id, disab
     const seq = ++reqSeq.current
     setLoading(true)
     const timer = window.setTimeout(() => {
-      searchDirectoryUsers(kw)
-        .then((page) => {
-          if (seq === reqSeq.current) setPendingUsers(page?.list ?? [])
+      searchRecipients(kw)
+        .then((list) => {
+          if (seq === reqSeq.current) setPendingUsers(list ?? [])
         })
         .catch(() => {
           if (seq === reqSeq.current) setPendingUsers([])
@@ -90,8 +90,9 @@ export function RecipientsInput({ value, onChange, label, placeholder, id, disab
     for (const u of pendingUsers) {
       const email = (u.email ?? '').trim()
       if (!email || seen.has(email.toLowerCase())) continue
-      if (kw && !email.toLowerCase().includes(kw) && !(u.nickname ?? '').toLowerCase().includes(kw)) continue
-      out.push({ value: { name: u.nickname || u.username || undefined, email }, label: u.nickname ? `${u.nickname} <${email}>` : email })
+      const name = (u.displayName ?? '').trim()
+      if (kw && !email.toLowerCase().includes(kw) && !name.toLowerCase().includes(kw)) continue
+      out.push({ value: { name: name || undefined, email }, label: name ? `${name} <${email}>` : email })
       seen.add(email.toLowerCase())
     }
     return out.slice(0, 8)

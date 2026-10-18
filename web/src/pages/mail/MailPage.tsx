@@ -18,6 +18,7 @@ import {
   accountIdFromSession,
   addressesText,
   displayNameOf,
+  firstUsableAccount,
   formatBytes,
   formatReceivedAt,
   isFlagged,
@@ -139,9 +140,11 @@ export default function MailPage() {
 
   const accounts = useMailAccounts()
   const session = useJmapSession()
+  // 只能用「已开通」的那一行：列表第一行可能是没凭据的壳，拿它当账号会得到一个空白邮箱。
+  const account = useMemo(() => firstUsableAccount(accounts.data), [accounts.data])
   const accountId = useMemo(
-    () => accountIdFromSession(session.data, accounts.data?.[0]?.stalwartAccountId),
-    [session.data, accounts.data],
+    () => accountIdFromSession(session.data, account?.stalwartAccountId),
+    [session.data, account],
   )
 
   const [mailboxId, setMailboxId] = useState<Id | null>(null)
@@ -679,7 +682,7 @@ export default function MailPage() {
     }
     return (
       <PageContainer>
-        <PageHeader title={t('mail.menu')} description={accounts.data?.[0]?.email ?? ''} actions={headerActions} />
+        <PageHeader title={t('mail.menu')} description={account?.email ?? ''} actions={headerActions} />
         <details className="card-edge overflow-hidden rounded-xl border border-border bg-card" open={false}>
           <summary className="flex min-h-11 cursor-pointer items-center gap-2 px-3 text-sm text-foreground transition-colors motion-reduce:transition-none hover:bg-muted">
             <Inbox className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
@@ -697,7 +700,7 @@ export default function MailPage() {
           onIdentityChange={setPickedIdentityId}
           draftsMailboxId={draftsMailbox?.id ?? null}
           sentMailboxId={sentMailbox?.id ?? null}
-          fromAddress={{ email: chosenIdentity?.email ?? accounts.data?.[0]?.email ?? session.data?.username ?? '', name: chosenIdentity?.name }}
+          fromAddress={{ email: chosenIdentity?.email ?? account?.email ?? session.data?.username ?? '', name: chosenIdentity?.name }}
           seed={composerSeed}
           onSettled={() => void refresh()}
         />
@@ -708,7 +711,7 @@ export default function MailPage() {
 
   return (
     <PageContainer className="max-w-none">
-      <PageHeader title={t('mail.menu')} description={accounts.data?.[0]?.email ?? ''} actions={headerActions} />
+      <PageHeader title={t('mail.menu')} description={account?.email ?? ''} actions={headerActions} />
       <div className="grid min-h-0 grid-cols-1 gap-3 md:grid-cols-[184px_minmax(0,340px)_minmax(0,1fr)] lg:grid-cols-[208px_minmax(0,400px)_minmax(0,1fr)]">
         <aside className="glass tech-grid hidden max-h-[calc(100dvh-160px)] overflow-y-auto rounded-xl md:block">
           <MailboxRail
@@ -740,7 +743,7 @@ export default function MailPage() {
         onIdentityChange={setPickedIdentityId}
         draftsMailboxId={draftsMailbox?.id ?? null}
         sentMailboxId={sentMailbox?.id ?? null}
-        fromAddress={{ email: chosenIdentity?.email ?? accounts.data?.[0]?.email ?? session.data?.username ?? '', name: chosenIdentity?.name }}
+        fromAddress={{ email: chosenIdentity?.email ?? account?.email ?? session.data?.username ?? '', name: chosenIdentity?.name }}
         seed={composerSeed}
         onSettled={() => void refresh()}
       />

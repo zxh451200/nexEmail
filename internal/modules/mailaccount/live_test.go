@@ -20,9 +20,17 @@ import (
 	"nexemail/core/config"
 	"nexemail/core/database"
 	"nexemail/core/response"
+	"nexemail/core/secret"
 	"nexemail/core/tenant"
 	"nexemail/pkg/idgen"
 )
+
+// verifyNameRe 是库名白名单：name 会被拼进 DROP TABLE / CREATE TABLE 的标识符位置，
+// 所以这条必须在连库之前真正判定。
+// 早先写的是 `if _, err := regexp.MatchString(...); err != nil` —— 匹配结果被 `_` 丢弃、
+// err 只在正则非法时才非 nil，于是白名单形同没生效（假闸）。
+// MustCompile 让「模式本身写错」在进程启动时就炸，而不是变成一条永不触发的判断。
+var verifyNameRe = regexp.MustCompile(`^[a-z0-9_]+$`)
 
 // 真库闸门：别名这条路径的正确性全押在两件事上——
 //  1. `SELECT ... FOR UPDATE` 真的把账号行锁住，两个并发新增不会各推一份全量列表而互相覆盖；
@@ -53,7 +61,7 @@ func liveDB(t *testing.T) (*gorm.DB, string, context.Context) {
 	if err != nil {
 		port = 0 // 0 让 database.Open 用引擎默认端口
 	}
-	if _, err := regexp.MatchString(`^[a-z0-9_]*$`, name); err != nil {
+	if !verifyNameRe.MatchString(name) {
 		t.Fatalf("NEXADMIN_VERIFY_NAME 只允许 [a-z0-9_]：库名要进 DDL 标识符，%q", name)
 	}
 	db, err := database.Open(config.Database{
@@ -313,4 +321,113 @@ func (g *recordingGW) DisableLogin(_ context.Context, _, _ string) error {
 	defer g.mu.Unlock()
 	g.disables++
 	return nil
+}
+
+// 真库执行闸：补全这条读路径是本包唯一一处手写条件（LOWER(col) LIKE ? OR LOWER(col) LIKE ? + LIMIT）。
+// sqlmock 从不执行 SQL，所以「中文显示名能按关键词命中」「关键词里的通配符被丢掉后确实不再当通配符」
+// 「这条语句在两个引擎里都语法合法」三件事只有连真库跑过才算证过。
+func TestLiveRecipientsMatchKeyword(t *testing.T) {
+	setupSecret(t)
+	db, engine, ctx := liveDB(t)
+	runBusinessMigrations(t, db, engine)
+
+	s := NewService(db, WithLogger(zap.NewNop()))
+	seed := func(email, name, status string, withCred bool) {
+		t.Helper()
+		m := &Mailaccount{Email: email, DisplayName: name, UserID: idgen.ID(9100), Status: status,
+			StalwartDomainID: "dom-live", StalwartAccountID: "acct-" + email}
+		if withCred {
+			ct, err := secret.Encrypt("mailbox-" + email)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.CredCipher = ct
+		}
+		if err := db.WithContext(ctx).Create(m).Error; err != nil {
+			t.Fatalf("种入 %s 失败: %v", email, err)
+		}
+	}
+	seed("li@corp.example", "李晓玲", StatusEnabled, true)
+	seed("wang@corp.example", "王芳", StatusEnabled, true)
+	seed("off@corp.example", "已停用的", StatusDisabled, true)  // 停用：不该出现在补全里
+	seed("bare@corp.example", "没开通的", StatusEnabled, false) // 没有凭据列：同样不该出现
+	// 两行专门用来验 `_`：地址里带下划线，与「_ 被当成单字符通配符」的写法能区分开
+	seed("song_y@corp.example", "宋有", StatusEnabled, true)
+	seed("songXy@corp.example", "宋乙", StatusEnabled, true)
+
+	emails := func(list []Recipient) string {
+		var got []string
+		for _, r := range list {
+			got = append(got, r.Email)
+		}
+		return strings.Join(got, ",")
+	}
+
+	allList, err := s.Recipients(ctx, "", 0)
+	if err != nil {
+		t.Fatalf("空关键词就报错（多半是这条 SQL 在该引擎上跑不过）: %v", err)
+	}
+	all := emails(allList)
+	for _, want := range []string{"li@corp.example", "wang@corp.example", "song_y@corp.example", "songXy@corp.example"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("可用的 %s 没出现在补全里，实际 %q", want, all)
+		}
+	}
+	for _, ban := range []string{"off@corp.example", "bare@corp.example"} {
+		if strings.Contains(all, ban) {
+			t.Errorf("%s 不该被列出来（停用或没有凭据），实际 %q", ban, all)
+		}
+	}
+	if len(allList) != 4 {
+		t.Fatalf("应正好返回 4 行可用邮箱，实际 %d: %q", len(allList), all)
+	}
+
+	// 关键词命中中文显示名：这一步同时验的是列真的是 utf8mb4（latin1 的库会在这里变成 1366 或查不到）。
+	byName, err := s.Recipients(ctx, "晓玲", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emails(byName) != "li@corp.example" {
+		t.Fatalf("按中文显示名补全 = %q，期望只命中 li@corp.example（引擎 %s）", emails(byName), engine)
+	}
+
+	// 大小写折叠：地址是小写存的，用户会大写敲。
+	byUpper, err := s.Recipients(ctx, "WANG", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emails(byUpper) != "wang@corp.example" {
+		t.Fatalf("按 WANG 补全 = %q，期望 wang@corp.example", emails(byUpper))
+	}
+
+	// 通配符必须失效：输入 "%" 洗成空串＝不带条件，结果仍只由 enabled+provisioned 决定，
+	// 不会把停用/未开通的行放出来，也不会因为「像是全表查询」就多给。
+	byWild, err := s.Recipients(ctx, "%", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byWild) != 4 {
+		t.Fatalf("关键词 %% 应当洗成空串（=不带条件、只按可用行过滤），却返回 %d 条: %q", len(byWild), emails(byWild))
+	}
+	// `_` 必须按字面处理：这里种两行 song_y@ 与 songXy@，关键词写 "song_y" 时
+	// 洗过的词变成 "songy"，谁也匹配不上（宁可不命中，也好过把它当单字符通配符）；
+	// 如果哪天有人把剥通配符去掉，这条会因为它命中 song_y@ 而变红。
+	if v, err := s.Recipients(ctx, "song", 0); err != nil {
+		t.Fatal(err)
+	} else if len(v) != 2 {
+		t.Fatalf("按 song 应命中两行（song_y 与 songXy），实际 %q", emails(v))
+	}
+	if v, err := s.Recipients(ctx, "song_y", 0); err != nil {
+		t.Fatal(err)
+	} else if len(v) != 0 {
+		t.Fatalf("关键词里的 _ 没被丢掉，被当成通配符命中了 %q", emails(v))
+	}
+
+	limited, err := s.Recipients(ctx, "", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(limited) != 1 {
+		t.Fatalf("limit=1 却返回 %d 条", len(limited))
+	}
 }

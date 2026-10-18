@@ -154,6 +154,9 @@ func (s *Service) Save(ctx context.Context, id idgen.ID, f Form) (*View, error) 
 	// 同时记一条待补偿台账，由 worker 以本地状态为准重推。
 	if id != 0 && prevStatus != m.Status {
 		if e := s.pushPrincipal(ctx, &m, isEnabled(m.Status)); e != nil && !isNotProvisioned(e) {
+			// e 出自 pushPrincipal：启用路径上它已经把「当前生效的邮箱口令」当作打码参数用过
+			// （s.upstreamErr 会把它挂在错误链上），所以这里既不传口令也不会漏打码，
+			// 返回给 PUT /mailaccounts/:id 的那条响应同样干净。
 			s.recordSync(ctx, SyncKindPrincipal, m.ID.String(), e)
 			s.log.Warn("mailaccount: 状态变更未同步到邮件服务",
 				zap.Int64("accountId", int64(m.ID)), zap.String("status", m.Status))
@@ -165,7 +168,7 @@ func (s *Service) Save(ctx context.Context, id idgen.ID, f Form) (*View, error) 
 }
 
 // Delete 删除（不存在的 ID 忽略）。口令台账一起清掉，避免留下无主的密文行。
-// 注意：Stalwart 侧的账号/口令不会因为这里删除而行删除，下线请走停用 + 吊销口令。
+// 注意：Stalwart 侧的账号/口令不会因为这里删除而行删除，下线请走停用（清空登录凭据），需要时再重置口令。
 func (s *Service) Delete(ctx context.Context, ids []idgen.ID) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("account_id IN ?", ids64(ids)).Delete(&MailAppPassword{}).Error; err != nil {

@@ -11,6 +11,7 @@ package syncworker
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -233,6 +234,12 @@ func (w *Worker) recoverStale(ctx context.Context) {
 
 // nextState 是补偿的状态判定表（纯函数，单独测）：
 // 成功/结案 → success；失败但还有额度 → failed 继续重试；失败且已到上限 → failed 且不再被扫描（attempts 已达阈值）。
+//
+// detail 一律过 sanitizeDetail：本包不认识凭据，补偿路径（RetryFromLog → doProvision /
+// SetPrincipalActive）也拿不到明文，所以主防线必须在生产端 ——
+// internal/modules/mailaccount/gateway.go 的 s.upstreamErr / safeText 才是打码出口，
+// 它保证离开那个包的 error 天然不含凭据。这里只是最后一道**兜底**（形态判定，不是主防线）：
+// 万一某条新代码绕过了生产端，也别让凭据明文落进后台可读的 mail_sync_log。
 func nextState(err error, attempts, maxAttempts int) (status, detail string) {
 	switch {
 	case errors.Is(err, ErrNoRetry):
@@ -240,11 +247,52 @@ func nextState(err error, attempts, maxAttempts int) (status, detail string) {
 	case err == nil:
 		return StatusSuccess, "补偿成功"
 	case attempts >= maxAttempts:
-		return StatusFailed, clip("已达最大重试次数：" + err.Error())
+		return StatusFailed, clip(sanitizeDetail("已达最大重试次数：" + err.Error()))
 	default:
-		return StatusFailed, clip(err.Error())
+		return StatusFailed, clip(sanitizeDetail(err.Error()))
 	}
 }
+
+// suspectCredential 只按**形态**识别，不知道也不猜测任何真实凭据。两个条件缺一不可：
+//   - 凭据类键名 + 分隔符 + 值（password: xxx / secret=xxx / Authorization: Basic …）；
+//     键名后面必须真的跟了值，否则会把 "Only one password credential is allowed."
+//     这类**只有词、没有凭据**的正常上游原因一起吞掉；
+//   - 值不是生产端留下的打码标记（***）：已经打码过的 detail 要放行，
+//     不然这道兜底会把后台唯一能看懂的那句原因也抹掉。
+//
+// 密文前缀（enc:v1:）单独判：它出现在 detail 里就是违规，不需要键名上下文。
+var suspectCredential = regexp.MustCompile(
+	`(?i)(?:password|passwd|secret|api[_-]?key|authorization|credential)s?\s*[:=]\s*(\S+)`)
+
+const (
+	// secretPrefixMark 与 core/secret.Prefix 同值。这里写字面量而不 import：
+	// syncworker 刻意不依赖业务侧任何包（见文件头「本包不认识业务字段」），
+	// 为一个常量拉一条依赖不值当——但它变了必须同步改这里。
+	secretPrefixMark = "enc:v1:"
+	// redactionMark 与 internal/modules/mailaccount 的打码标记同值，理由同上。
+	redactionMark = "***"
+)
+
+// sanitizeDetail 是兜底：命中疑似凭据形态就**整段替换**，宁可丢掉这条线索，
+// 也不留任何可能是凭据的尾巴（局部替换或截断都可能留下残片）。
+func sanitizeDetail(s string) string {
+	if s == "" {
+		return s
+	}
+	if strings.Contains(s, secretPrefixMark) {
+		return dropSuspectDetail
+	}
+	for _, m := range suspectCredential.FindAllStringSubmatch(s, -1) {
+		if strings.Trim(m[1], "\"'`,;()[]{}") == redactionMark {
+			continue // 生产端已经打码过：这条 detail 可以留。
+		}
+		return dropSuspectDetail
+	}
+	return s
+}
+
+// dropSuspectDetail 指明去哪儿看原因：屏蔽之后运维至少知道该找哪一层。
+const dropSuspectDetail = "detail 命中疑似凭据的形态，已整段屏蔽（打码出口在 internal/modules/mailaccount/gateway.go）"
 
 func clip(s string) string {
 	// detail 只是给人看的线索：截断即可，本包不接触凭据，无需再打码。

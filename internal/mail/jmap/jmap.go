@@ -93,17 +93,34 @@ func NewProxy(baseURL string, res Resolver, opts Options) *Proxy {
 	if opts.MaxCall <= 0 {
 		opts.MaxCall = 4 << 20
 	}
+	base := trimAdminBase(baseURL)
 	return &Proxy{
-		base: strings.TrimRight(baseURL, "/"),
+		base: base,
 		hc: &http.Client{
 			Timeout:       opts.Timeout,
-			CheckRedirect: sameHostRedirect(strings.TrimRight(baseURL, "/")),
+			CheckRedirect: sameHostRedirect(base),
 		},
 		res:  res,
 		pick: opts.Picker,
 		opts: opts,
 		sess: map[string]*session{},
 	}
+}
+
+// trimAdminBase 去掉配置里可能带的 userinfo：NEXADMIN_MAIL_URL 一旦被写成
+// https://user:pass@mail.corp，那个串会跟着 base 进入每一次出站请求与错误信息，
+// 等于把凭据抄进日志。管理面客户端有同名处理（stalwart.trimAdminBase），数据面也要有。
+func trimAdminBase(raw string) string {
+	raw = strings.TrimRight(raw, "/")
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = nil
+	return strings.TrimRight(u.String(), "/")
 }
 
 // SessionFor 取上游 session 文档（含端点模板），按凭据短期缓存。
@@ -165,6 +182,13 @@ func (p *Proxy) session(ctx context.Context, cred string) (*session, error) {
 		upload:    upload,
 		download:  download,
 		expiresAt: time.Now().Add(sessionTTL),
+	}
+	// 客户端配置页要告诉用户 IMAP/SMTP 主机名。Stalwart 各协议同机部署（实测一个二进制广播
+	// 全部端口），所以主机名就是配置的 base 那台；不填的话前端只能退回「当前站点域名」，
+	// 那是管理后台的主机，用户照着配第三方客户端必然连错机器。
+	if u, err := url.Parse(p.base); err == nil && u.Hostname() != "" {
+		doc["imapHost"] = u.Hostname()
+		doc["smtpHost"] = u.Hostname()
 	}
 	p.mu.Lock()
 	p.evictLocked()

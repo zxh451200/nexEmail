@@ -6,6 +6,7 @@ package mail
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -38,14 +39,17 @@ type configSource interface {
 	IsBlockedExt(name string) bool
 }
 
-// accounts 是数据面用到的台账能力：凭据解析 + 该用户的邮箱列表。
+// accounts 是数据面用到的台账能力：凭据解析 + 该用户的邮箱列表 + 收件人补全。
 // 一期不做多账号切换，所以一个批处理里出现的 accountId 必须同属一把凭据。
 type accounts interface {
 	CredentialFor(ctx context.Context, userID int64, stalwartAccountID string) (string, error)
 	AccountsForUser(ctx context.Context, userID int64) ([]mailaccount.View, error)
+	Recipients(ctx context.Context, keyword string, limit int) ([]mailaccount.Recipient, error)
 }
 
-// picker 让「进邮箱页」不必先知道 accountId：取该用户第一个已开通邮箱。
+// picker 让「进邮箱页」不必先知道 accountId：取该用户第一个**已开通**邮箱。
+// 用 View.Provisioned 而不是只看 StalwartAccountId：实测凭据列是开通时才写入的，
+// 只按账号 id 挑可能选出一把凭据都没有的行，session 直接 403，用户看到的是空白邮箱。
 type picker struct{ svc accounts }
 
 func (p picker) FirstAccountFor(ctx context.Context, userID int64) (string, error) {
@@ -54,7 +58,7 @@ func (p picker) FirstAccountFor(ctx context.Context, userID int64) (string, erro
 		return "", err
 	}
 	for _, a := range list {
-		if a.StalwartAccountId != "" {
+		if a.Provisioned {
 			return a.StalwartAccountId, nil
 		}
 	}
@@ -110,6 +114,21 @@ func (module) Register(r *gin.RouterGroup, d *core.Deps) {
 			return
 		}
 		list, err := svc.AccountsForUser(c.Request.Context(), int64(cl.UserID))
+		if err != nil {
+			response.Fail(c, err)
+			return
+		}
+		response.OK(c, list)
+	})
+
+	// 收件人补全：走邮箱台账，不走后台用户表（GET /users 要 user:list，
+	// 而「能把邮件发给同事」不该以「能翻后台用户」为前提）。只回显示名与地址。
+	r.GET("/mail/recipients", core.Perm("mail:use"), lim, func(c *gin.Context) {
+		limit, err := strconv.Atoi(c.DefaultQuery("limit", "20"))
+		if err != nil || limit < 0 {
+			limit = 0
+		}
+		list, err := svc.Recipients(c.Request.Context(), c.Query("keyword"), limit)
 		if err != nil {
 			response.Fail(c, err)
 			return

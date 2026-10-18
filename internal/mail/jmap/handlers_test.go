@@ -206,6 +206,17 @@ func TestSessionStripsUpstreamEndpoints(t *testing.T) {
 	if strings.Contains(w.Body.String(), "secret-") {
 		t.Fatalf("凭据出现在响应体里: %s", w.Body.String())
 	}
+	// 客户端配置页要靠 imapHost/smtpHost；它们必须由代理按**部署配置的 base** 给出，
+	// 否则前端只能退回「当前站点域名」，那是管理后台的主机，用户照抄必然连错机器。
+	for _, k := range []string{"imapHost", "smtpHost"} {
+		if env.Data[k] != "127.0.0.1" {
+			t.Errorf("%s = %v, 期望来自配置 base 的主机名 127.0.0.1", k, env.Data[k])
+		}
+	}
+	// 文档里任何绝对地址都要收敛成同源路径（实测 capabilities 与 publicUrls 里还藏着上游主机名）。
+	if body := w.Body.String(); strings.Contains(body, "http://127.0.0.1") || strings.Contains(body, "https://127.0.0.1") {
+		t.Fatalf("session 里还留着上游绝对地址: %s", body)
+	}
 }
 
 func TestUploadBlocksDangerousExtension(t *testing.T) {

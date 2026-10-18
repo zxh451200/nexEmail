@@ -63,6 +63,9 @@ func (s *Service) SyncUserRows(ctx context.Context, userID int64) (pushed, skipp
 				continue
 			}
 			// 失败要能自愈：落 sync 日志，由补偿 worker 重试。
+			// e 来自 pushPrincipal，已经是「打过码并且自带这一轮用过的凭据」的错误
+			// （见 gateway.go 的 s.upstreamErr / scrubbedError），所以这里手上没有口令也不需要口令，
+			// recordSync 会从错误链上把凭据清单续回来再打一次码。
 			s.recordSync(ctx, SyncKindPrincipal, p.row.ID.String(), e)
 			err = e
 			continue
@@ -126,9 +129,12 @@ func (s *Service) pushPrincipal(ctx context.Context, m *Mailaccount, active bool
 	}
 	if !active {
 		if err := gw.DisableLogin(ctx, m.StalwartDomainID, m.StalwartAccountID); err != nil {
+			// 只记打码后的那条：上游原文（Error.Detail）是上游控制的字符串，
+			// 日志也不是可以拿它当"调试输出"的地方。
+			wrapped := s.upstreamErr(err)
 			s.log.Warn("mailaccount: 停用邮箱凭据失败",
-				zap.Int64("accountId", int64(m.ID)), zap.Error(err))
-			return upstreamErr(err)
+				zap.Int64("accountId", int64(m.ID)), zap.Error(wrapped))
+			return wrapped
 		}
 		s.log.Info("mailaccount: 邮箱已停用（登录关闭，邮件保留）", zap.Int64("accountId", int64(m.ID)))
 		return nil
@@ -144,9 +150,14 @@ func (s *Service) pushPrincipal(ctx context.Context, m *Mailaccount, active bool
 	}
 	defer func() { plain = "" }()
 	if err := gw.SetCredential(ctx, m.StalwartDomainID, m.StalwartAccountID, plain); err != nil {
+		// 这里的凭据是**当前生效的那把邮箱口令**（不是新签发的），它已经作为参数发给了上游，
+		// 而实测上游会把提交进去的字段原样回显在 Detail 里 → 必须把 plain 交给打码出口，
+		// 否则它会顺着响应体（PUT /mailaccounts/:id）、mail_sync_log.detail 与 worker 的
+		// detail（internal/mail/sync 的 nextState 直接写 err.Error()）三条路出去。
+		wrapped := s.upstreamErr(err, plain)
 		s.log.Warn("mailaccount: 目录同步失败",
-			zap.Int64("accountId", int64(m.ID)), zap.Bool("active", active), zap.Error(err))
-		return upstreamErr(err)
+			zap.Int64("accountId", int64(m.ID)), zap.Bool("active", active), zap.Error(wrapped))
+		return wrapped
 	}
 	s.log.Info("mailaccount: 目录状态已同步", zap.Int64("accountId", int64(m.ID)), zap.Bool("active", active))
 	return nil

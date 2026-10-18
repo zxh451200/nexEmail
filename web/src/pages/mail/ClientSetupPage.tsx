@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { PageContainer, PageHeader } from '@/framework/components/PageHeader'
 import { FormSection } from '@/framework/components/FormLayout'
 import { Button } from '@/framework/ui/button'
-import { displayNameOf, useJmapSession, useMailAccounts } from './api'
+import { displayNameOf, firstUsableAccount, useJmapSession, useMailAccounts } from './api'
 
 interface Endpoint {
   label: string
@@ -46,8 +46,8 @@ function CopyRow({ label, value }: { label: string; value: string }) {
 
 /**
  * 第三方邮件客户端配置指引。
- * 说明：代理契约里没有暴露 IMAP/SMTP 主机名（session 只有 JMAP 相关的 url 模板），
- * 所以主机名默认取当前站点域名，并在页面上明确标注「以管理员公告为准」，
+ * 说明：代理会把邮件服务的主机名作为 imapHost/smtpHost 附在 GET /mail/session 上
+ * （取自部署时配置的 NEXADMIN_MAIL_URL），所以这一页显示的是**邮件服务器**而不是后台站点；
  * 端口与 TLS 方式是固定事实（IMAP 993 / SMTPS 465 / STARTTLS 587）。
  */
 export default function ClientSetupPage() {
@@ -55,13 +55,13 @@ export default function ClientSetupPage() {
   const accounts = useMailAccounts()
   const session = useJmapSession()
 
-  const email = accounts.data?.[0]?.email ?? session.data?.username ?? ''
-  const accountName = accounts.data?.[0]?.displayName ?? ''
-  const host = useMemo(() => {
-    const fromSession = (session.data as unknown as { imapHost?: string; smtpHost?: string } | undefined)?.imapHost
-    if (fromSession) return fromSession
-    return typeof window === 'undefined' ? 'mail.example.com' : window.location.hostname
-  }, [session.data])
+  const usable = firstUsableAccount(accounts.data)
+  const email = usable?.email ?? session.data?.username ?? ''
+  const accountName = usable?.displayName ?? ''
+  // 主机名优先用代理给出的邮件服务主机（GET /mail/session 的 imapHost/smtpHost，
+  // 由部署时配置的 NEXADMIN_MAIL_URL 得出）。退到当前站点域名是最后手段：
+  // 那是管理后台的主机，用户照着配第三方客户端必然连错机器。
+  const host = useMemo(() => session.data?.imapHost || (typeof window === 'undefined' ? 'mail.example.com' : window.location.hostname), [session.data])
 
   const endpoints: Endpoint[] = [
     { label: 'IMAP', host, port: '993', security: t('mail.setup.tlsImplicit') },

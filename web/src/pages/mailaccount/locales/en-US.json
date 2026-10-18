@@ -42,18 +42,13 @@
       "notProvisioned": "This mailbox is not provisioned on the mail service yet. Provision it before setting a password.",
       "field": {
         "label": "Note",
-        "expireDays": "Validity (days)",
         "password": "Password"
       },
       "labelPlaceholder": "e.g. rotated 2026-10, handed to the user",
-      "expireDaysPlaceholder": "Empty means it never expires",
-      "expireDaysHint": "Empty or 0 means no expiry; up to 3650 days.",
-      "expireDaysRange": "Validity must be a whole number between 0 and 3650",
       "labelRequired": "Please enter a note",
       "action": {
         "issue": "Rotate password",
-        "copy": "Copy",
-        "revoke": "Revoke current password"
+        "copy": "Copy"
       },
       "issuing": "Rotating…",
       "issueFailed": "Failed to rotate the password",
@@ -64,16 +59,12 @@
       "copied": "Copied",
       "copyFailed": "The browser blocked auto-copy. Please select the text and copy it manually.",
       "closeAck": "Saved it, close",
-      "revokeConfirm": "Revoke the password of \"{{label}}\"? Revoking clears the one credential the mailbox has on the mail service: webmail and every mail client stop authenticating at once, while the mailbox and its messages are kept. Rotate a new password to restore access.",
-      "revokeSuccess": "Revoked",
-      "revokeFailed": "Failed to revoke",
       "revoked": "Revoked",
       "active": "Live",
       "unnamed": "Unnamed record",
       "createdAt": "Created",
       "lastUsedAt": "Last used",
-      "neverUsed": "Never used",
-      "appPasswordId": "Upstream credential ID"
+      "neverUsed": "Never used"
     },
     "alias": {
       "title": "Receive aliases",

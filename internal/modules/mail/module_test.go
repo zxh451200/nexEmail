@@ -33,30 +33,36 @@ func (f *fakeAccounts) AccountsForUser(context.Context, int64) ([]mailaccount.Vi
 	return f.rows, nil
 }
 
-func view(id int64, stalwartID string) mailaccount.View {
-	return mailaccount.View{ID: idgen.ID(id), StalwartAccountId: stalwartID}
+func (f *fakeAccounts) Recipients(context.Context, string, int) ([]mailaccount.Recipient, error) {
+	return []mailaccount.Recipient{{Email: "peer@corp.test", DisplayName: "同事"}}, nil
+}
+
+func view(id int64, stalwartID string, provisioned bool) mailaccount.View {
+	return mailaccount.View{ID: idgen.ID(id), StalwartAccountId: stalwartID, Provisioned: provisioned}
 }
 
 // 一期没有账号切换器：进邮箱时取第一个「已开通」的账号，跳过没开通的行。
+// 判据必须是 View.Provisioned（= 有账号 id **且**有凭据列），不能只看 StalwartAccountId：
+// 实测凭据是开通那一步才写进台账的，只看 id 会挑出一把凭据都没有的行，session 直接 403。
 func TestPickerSkipsUnprovisioned(t *testing.T) {
 	p := picker{&fakeAccounts{rows: []mailaccount.View{
-		view(1, ""), // 建了行但还没在邮件服务上开通
-		view(2, ""),
-		view(3, "prin-3"),
-		view(4, "prin-4"),
+		view(1, "", false),       // 建了行但还没在邮件服务上开通
+		view(2, "", false),       // 同上（倒序列表里更靠后）
+		view(3, "prin-3", false), // 有账号 id 却没有凭据：这种行不能选
+		view(4, "prin-4", true),
 	}}}
 	got, err := p.FirstAccountFor(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "prin-3" {
-		t.Fatalf("FirstAccountFor = %q, 期望第一个已开通的 prin-3", got)
+	if got != "prin-4" {
+		t.Fatalf("FirstAccountFor = %q, 期望第一个真正可用的 prin-4", got)
 	}
 }
 
 // 一个邮箱都没有时不能返回空串放行 —— 那会让 handler 拿空 accountId 去查凭据。
 func TestPickerNoMailbox(t *testing.T) {
-	p := picker{&fakeAccounts{rows: []mailaccount.View{view(1, "")}}}
+	p := picker{&fakeAccounts{rows: []mailaccount.View{view(1, "", false)}}}
 	if _, err := p.FirstAccountFor(context.Background(), 7); !errors.Is(err, ErrNoMailbox) {
 		t.Fatalf("err = %v, 期望 ErrNoMailbox", err)
 	}
@@ -75,6 +81,9 @@ func (f *failingAccounts) CredentialFor(context.Context, int64, string) (string,
 	return "", f.err
 }
 func (f *failingAccounts) AccountsForUser(context.Context, int64) ([]mailaccount.View, error) {
+	return nil, f.err
+}
+func (f *failingAccounts) Recipients(context.Context, string, int) ([]mailaccount.Recipient, error) {
 	return nil, f.err
 }
 

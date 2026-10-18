@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Gauge, Loader2, SearchX, ShieldCheck, XCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { Can } from '@/framework/auth/Can'
 import { PageContainer, PageHeader } from '@/framework/components/PageHeader'
 import { EmptyState } from '@/framework/components/EmptyState'
 import { StatCard } from '@/framework/components/StatCard'
@@ -201,10 +202,16 @@ export default function DomainCheckPage() {
         </div>
 
         <div className="flex flex-col gap-2 md:flex-row md:items-center">
-          <Button type="button" className="min-h-11 w-full md:w-auto" onClick={() => void run()} disabled={loading || !domainId}>
-            {loading ? <Loader2 className="me-1 h-4 w-4 animate-spin" aria-hidden="true" /> : <SearchX className="me-1 h-4 w-4" aria-hidden="true" />}
-            {t('mail.check.run')}
-          </Button>
+          {/* 体检会落库并打外部 DNS，走 maildomain:edit；只有 maildomain:list 的角色能看结果但不能重跑 */}
+          <Can
+            perm="maildomain:edit"
+            fallback={<span className="text-xs text-muted-foreground">{t('mail.check.readOnly')}</span>}
+          >
+            <Button type="button" className="min-h-11 w-full md:w-auto" onClick={() => void run()} disabled={loading || !domainId}>
+              {loading ? <Loader2 className="me-1 h-4 w-4 animate-spin" aria-hidden="true" /> : <SearchX className="me-1 h-4 w-4" aria-hidden="true" />}
+              {t('mail.check.run')}
+            </Button>
+          </Can>
           <span className="text-xs text-muted-foreground">{domainId ? t('mail.check.selected') : t('mail.check.selectHint')}</span>
         </div>
       </div>

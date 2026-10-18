@@ -109,6 +109,16 @@ type envelope struct {
 // Error 是上游返回的错误（HTTP 非 2xx 的 RFC 7807 体，或 2xx 里的 JMAP method error）。
 // 只带白名单字段：title / detail / type / status，绝不带上原始响应体（创建应用专用口令时
 // 响应体里就含明文口令）。
+//
+// 但要认清 Detail 的性质：它是**上游控制的原文**，不是本包构造的文本。实测这一版会把提交进去的
+// 字段原样回显（bootstrap 甚至回显永久管理员口令），所以 Detail 完全可能含本轮的明文凭据。
+// 本包只能保证「不含响应体、不含 Authorization 头」，无法凭空知道哪段子串是凭据——
+// 打码必须在**知道凭据**的那一层做，即 internal/modules/mailaccount/gateway.go 的
+// s.upstreamErr / safeText（唯一出口）。任何新增调用点都别把 Detail 直接拼进响应或台账。
+//
+// 已知残余面（本次改动没碰，因为它改的是本包既有行为，需框架侧决定）：Call 失败时
+// 这行日志把 clip(ae.Detail) 写进了应用日志（zap）。应用日志不在「API 响应体 / 错误串 /
+// mail_sync_log」这条不变式的管辖范围内，但它是同一个原文，因此仍是凭据的一个落点。
 type Error struct {
 	Status int    // HTTP 状态码
 	Method string // 出错的方法名，如 x:Account/set
@@ -194,6 +204,8 @@ func (c *Client) Call(ctx context.Context, methodCalls any) (body []byte, status
 	}
 
 	ae := parseProblem(resp.StatusCode, raw)
+	// 注意：detail 是上游原文，可能含本轮凭据（见 Error 的注释）。这里只截断、不打码，
+	// 因为本包拿不到「哪段子串是凭据」——打码归业务层的唯一出口，这条日志是已知残余面。
 	c.log.Warn("stalwart: 调用失败",
 		zap.Int("status", resp.StatusCode),
 		zap.String("object", ae.Method),

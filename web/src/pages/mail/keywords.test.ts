@@ -1,0 +1,45 @@
+/**
+ * keywords.ts 的自检：JMAP 关键字键名与「挑哪个账号」的规则。
+ * 运行：cd web && node --test src/pages/mail/
+ *
+ * 这条闸是给真实缺陷补的：`keywords['\Flagged']` 在 JS 里等于 `keywords['Flagged']`
+ * （单反斜杠转义被吃掉），而 JMAP 下发的键名是 `\Flagged`，于是标星/已回复/已转发
+ * 三个标签永远不显示，而且 mock 与真后端都不会因此报错。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { firstUsableAccount, isFlagged, isUnread, keywordsLabel } from './keywords.ts'
+
+const idt = (k: string) => k
+
+test('JMAP 键名带反斜杠：\\Flagged 才认，写成 Flagged 不算（防转义被吃掉）', () => {
+  const labels = keywordsLabel({ '\\Flagged': true, '\\Answered': true, '\\Forwarded': true }, idt)
+  assert.deepEqual(labels, ['mail.tag.flagged', 'mail.tag.answered', 'mail.tag.forwarded'])
+
+  // 少了那个反斜杠就一个都不该命中 —— 这条就是当初的 bug 本身
+  assert.deepEqual(keywordsLabel({ 'Flagged': true, 'Answered': true, 'Forwarded': true } as never, idt), [])
+  assert.deepEqual(keywordsLabel(undefined, idt), [])
+  assert.deepEqual(keywordsLabel({ '$junk': true }, idt), ['mail.tag.junk'])
+})
+
+test('未读与标星判定只看 \\Seen / \\Flagged 两个真键', () => {
+  assert.equal(isUnread({ keywords: { '\\Seen': true } } as never), false)
+  assert.equal(isUnread({ keywords: { 'Seen': true } } as never), true)
+  assert.equal(isUnread({} as never), true)
+  assert.equal(isUnread(undefined), false)
+  assert.equal(isFlagged({ keywords: { '\\Flagged': true } } as never), true)
+  assert.equal(isFlagged({ keywords: { '\\Flagged': false } } as never), false)
+})
+
+test('firstUsableAccount 跳过没开通的行，不看列表第一位', () => {
+  const mk = (id: string, acc: string, provisioned: boolean) =>
+    ({ id, email: `${id}@x.test`, stalwartAccountId: acc, provisioned, displayName: id, quotaMb: 0, status: '1' })
+
+  assert.equal(firstUsableAccount([mk('a', '', false), mk('b', 'prin-b', false), mk('c', 'prin-c', true)])?.id, 'c')
+  // 有账号 id 但 provisioned=false（台账里还没有凭据）不能选
+  assert.equal(firstUsableAccount([mk('b', 'prin-b', false)]), undefined)
+  // provisioned=true 却没有账号 id 是脏数据，同样不能选
+  assert.equal(firstUsableAccount([mk('d', '', true)]), undefined)
+  assert.equal(firstUsableAccount([]), undefined)
+  assert.equal(firstUsableAccount(undefined), undefined)
+})

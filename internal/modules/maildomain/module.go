@@ -1,13 +1,30 @@
 package maildomain
 
 import (
+	"time"
+
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"nexemail/core"
+	"nexemail/core/middleware"
 	"nexemail/internal/mail/settings"
 	"nexemail/internal/mail/stalwart"
+)
+
+// 管理面写操作限流（scope 与 mailaccount 各自独立，互不占额度）。
+// 读路由不限流：后台列表/详情没有放大面。
+const (
+	writeRateLimit  = 60          // 增改删：正常运维用不到这个频率
+	checkRateLimit  = 5           // DNS 体检：每条要向外部查 7 类记录，放大面最明显
+	writeRateWindow = time.Minute // 与 mail / mailaccount 的窗口保持一致
+)
+
+// 限流 scope：进 cache key，必须全局唯一且能看出归属。
+const (
+	scopeWriteRate = "maildomain-write"
+	scopeCheckRate = "maildomain-dns-check"
 )
 
 // 与 internal/modules/modules.go 里的空导入配合：init 注册，main.go 不用再改。
@@ -38,13 +55,21 @@ func (module) Register(r *gin.RouterGroup, d *core.Deps) {
 		opts = append(opts, WithZoneRecords(stalwart.New(cfg)))
 	}
 	h := NewHandler(NewService(d.DB, opts...))
+
+	// 限流放在 Perm 之后、audit 之前：按登录用户计数，被挡掉的请求不再写操作日志。
+	// d.Cache 为 nil 时框架返回直通中间件，所以测试或未配缓存时不会 500。
+	writeLim := middleware.RateLimit(d.Cache, d.Log, scopeWriteRate, middleware.ByUser(), writeRateLimit, writeRateWindow)
+	// DNS 体检单独一个 scope：它打的是外部解析器，不能被同用户的增改删额度影响，
+	// 也不能蹭进写操作额度里被刷（5 次/分钟就够人工点几次「体检」了）。
+	checkLim := middleware.RateLimit(d.Cache, d.Log, scopeCheckRate, middleware.ByUser(), checkRateLimit, writeRateWindow)
+
 	r.GET("/maildomains", core.Perm("maildomain:list"), h.List)
 	r.GET("/maildomains/:id", core.Perm("maildomain:list"), h.Get)
-	r.POST("/maildomains", core.Perm("maildomain:edit"), audit("create"), h.Create)
-	r.PUT("/maildomains/:id", core.Perm("maildomain:edit"), audit("update"), h.Update)
-	r.DELETE("/maildomains/:id", core.Perm("maildomain:delete"), audit("delete"), h.Delete)
-	r.DELETE("/maildomains", core.Perm("maildomain:delete"), audit("delete"), h.DeleteBatch)
+	r.POST("/maildomains", core.Perm("maildomain:edit"), writeLim, audit("create"), h.Create)
+	r.PUT("/maildomains/:id", core.Perm("maildomain:edit"), writeLim, audit("update"), h.Update)
+	r.DELETE("/maildomains/:id", core.Perm("maildomain:delete"), writeLim, audit("delete"), h.Delete)
+	r.DELETE("/maildomains", core.Perm("maildomain:delete"), writeLim, audit("delete"), h.DeleteBatch)
 
 	// DNS 体检是写操作（结果要落库），所以走 edit 权限并记审计。
-	r.POST("/maildomains/:id/check", core.Perm("maildomain:edit"), audit("check"), h.Check)
+	r.POST("/maildomains/:id/check", core.Perm("maildomain:edit"), checkLim, audit("check"), h.Check)
 }

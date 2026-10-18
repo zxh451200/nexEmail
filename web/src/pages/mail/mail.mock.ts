@@ -1,10 +1,10 @@
 /**
  * webmail 的 mock：让 /mail 下所有页面在 `npm run dev`（VITE_MOCK=true）下不接后端就能跑通。
  *
- * 覆盖：GET /mail/session、GET /mail/accounts、POST /mail/jmap、POST /mail/blob/:accountId、
- * GET /mail/blob/...、POST /maildomains/:id/check。
+ * 覆盖：GET /mail/session、GET /mail/accounts、GET /mail/recipients、POST /mail/jmap、
+ * POST /mail/blob/:accountId、GET /mail/blob/...、POST /maildomains/:id/check。
  * /maildomains 的列表由 pages/maildomain/maildomain.mock.ts 提供，这里**不重复注册**（固定路径先到先得）。
- * /users 由框架 user.mock.ts 提供，收件人补全直接复用。
+ * 收件人补全用 /mail/recipients（邮箱台账），不再借框架的 /users（那条要 user:list 权限）。
  *
  * 数据尽量贴近真实 JMAP 响应结构：list / notFound / state / queryState / position / total /
  * methodResponses / created / updated / destroyed / notCreated。
@@ -766,6 +766,9 @@ defineMock([
       username: people.me.email,
       // 全部指向本站代理；不含 eventSourceUrl（一期无推送）
       apiUrl: `${BASE}/mail/jmap`,
+      // 代理按部署配置的 base 补的主机名（第三方客户端配置页用），mock 给同源形状
+      imapHost: 'mail.nexmail.dev',
+      smtpHost: 'mail.nexmail.dev',
       uploadUrl: `${BASE}/mail/blob/{accountId}`,
       // 与后端代理改写的形状保持一致（internal/mail/jmap/jmap.go 的 ProxyDownloadURL）：
       // type 里带斜杠，只能放 query，否则前端展开出来的地址与真代理路由对不上，mock 就永远测不到真实形状。
@@ -799,6 +802,17 @@ defineMock([
     url: '/mail/accounts',
     handler: () => [
       {
+        // 故意把「没开通的行」排在第一位：页面必须跳过它去用第二条，
+        // 否则 firstUsableAccount 这条分支在开发态根本练不到（后端 View 的 provisioned 就是白名单判据）。
+        id: '1880000000000000102',
+        email: 'newbie@nexmail.dev',
+        stalwartAccountId: '',
+        provisioned: false,
+        displayName: '还没开通的同事',
+        quotaMb: 5120,
+        status: '1',
+      },
+      {
         id: '1880000000000000101',
         email: people.me.email,
         // 字段名照后端 View（dto.go 的 stalwartAccountId）：实测上游账号对象 id 就是它的 JMAP accountId
@@ -809,6 +823,21 @@ defineMock([
         status: '1',
       },
     ],
+  },
+  {
+    method: 'GET',
+    // 收件人补全走邮箱台账，不走后台用户表：与 GET /mail/recipients 的真实契约同形状
+    // （只有 email/displayName，没有用户 id、没有凭据）。
+    url: '/mail/recipients',
+    handler: ({ query }) => {
+      const kw = String(query.keyword ?? '').toLowerCase()
+      const limit = Number(query.limit) > 0 ? Number(query.limit) : 20
+      return (['me', 'li', 'wang', 'qa'] as const)
+        .map((k) => people[k])
+        .filter((p) => !kw || (p.email ?? '').toLowerCase().includes(kw) || (p.name ?? '').toLowerCase().includes(kw))
+        .slice(0, limit)
+        .map((p) => ({ email: p.email, displayName: p.name ?? '' }))
+    },
   },
   {
     method: 'POST',

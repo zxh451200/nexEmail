@@ -90,6 +90,57 @@ func (s *Service) AccountsForUser(ctx context.Context, userID int64) ([]View, er
 	return out, nil
 }
 
+// recipientScanRows 是补全一次最多**扫描**的行数（不是返回条数）：
+// 补全发生在输入框里，不该因为租户变大就退化成全表读；超出的部分靠关键词收敛。
+const recipientScanRows = 200
+
+// Recipient 是收件人补全返回的一条目录项。
+type Recipient struct {
+	Email       string `json:"email"`
+	DisplayName string `json:"displayName"`
+}
+
+// Recipients 给 webmail 的收件人补全用：本租户内已启用且已开通的邮箱地址。
+// 刻意不复用后台 GET /users：那条路由要 user:list，而「会用邮箱」与「能翻后台用户表」是两回事——
+// 只有邮箱权限的人也该能把邮件发给同事，反过来也不该因为他能发信就看到用户表。
+// 返回里只有显示名与地址：没有用户 id、没有凭据、没有配额。
+func (s *Service) Recipients(ctx context.Context, keyword string, limit int) ([]Recipient, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	var rows []Mailaccount
+	q := s.db.WithContext(ctx).Order("id DESC").Limit(recipientScanRows)
+	if kw := likeKeyword(keyword); kw != "" {
+		like := "%" + kw + "%"
+		q = q.Where("LOWER(email) LIKE ? OR LOWER(display_name) LIKE ?", like, like)
+	}
+	if err := q.Find(&rows).Error; err != nil {
+		return nil, response.Internal().Wrap(err)
+	}
+	out := make([]Recipient, 0, limit)
+	for i := range rows {
+		m := &rows[i]
+		if !isEnabled(m.Status) || !m.isProvisioned() {
+			continue
+		}
+		out = append(out, Recipient{Email: m.Email, DisplayName: m.DisplayName})
+		if len(out) == limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// likeKeyword 把搜索词整成可以直接拼进 LIKE 的样子：小写、去首尾空白、丢掉 % _ 与反斜杠。
+// 不丢 % 与 _ 的话，在补全框里输入一个 % 就等于「导出全租户邮箱」，而这条接口只是给人名用的。
+// 反斜杠也要丢：MySQL 的 LIKE 默认把 `\` 当转义符（不写 ESCAPE 也生效），留着它就能把下一个字符
+// 转成字面量，两个引擎还会因此行为分叉。
+// 不用 ESCAPE 子句是因为它跨引擎不兼容：MySQL 里 '\\' 是一个反斜杠，
+// Postgres 在 standard_conforming_strings 下是两个字面字符，直接报错。
+func likeKeyword(s string) string {
+	return strings.NewReplacer("%", "", "_", "", `\`, "").Replace(strings.ToLower(strings.TrimSpace(s)))
+}
+
 // touchUsed 异步节流更新 last_used_at；失败只记 warning。
 func (s *Service) touchUsed(ctx context.Context, id idgen.ID) {
 	if v, ok := lastTouch.Load(id); ok && time.Since(v.(time.Time)) < time.Minute {

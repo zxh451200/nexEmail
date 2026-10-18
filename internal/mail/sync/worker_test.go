@@ -68,6 +68,43 @@ func TestClipBoundsDetail(t *testing.T) {
 	}
 }
 
+// 兜底闸（不是主防线）：主防线是 internal/modules/mailaccount 在生成错误时就打码。
+// 这里只保证「万一有新代码绕过生产端」时，凭据形态也不会落进后台可读的 mail_sync_log。
+func TestSanitizeDetailBackstop(t *testing.T) {
+	cases := []struct {
+		name  string
+		in    string
+		keep  bool // true = 原文应当保留（不能被误吞）
+		check string
+	}{
+		{"键名带值", `stalwart: password=Sup3rPassw0rd-abc rejected`, false, "Sup3rPassw0rd-abc"},
+		{"键名带冒号", `echo secret: abcdef123456`, false, "abcdef123456"},
+		{"密文前缀", `写入 enc:v1:AAAA 失败`, false, "enc:v1:"},
+		{"Authorization 头", `header Authorization: Basic c2VjcmV0OnBhc3M=`, false, "Basic"},
+		// 只有词、没有凭据的正常上游原因不能被吞掉：否则这条兜底会把台账变成砖。
+		{"只有词没有值", `stalwart: x:Account/set: Only one password credential is allowed.`, true, "Only one password"},
+		{"生产端已打码", `邮件服务返回错误：stalwart: Invalid value (password="***")`, true, "Invalid value"},
+		{"普通原因", `stalwart: 域不存在 [http 404]`, true, "域不存在"},
+		{"空串", ``, true, ""},
+	}
+	for _, tc := range cases {
+		got := sanitizeDetail(tc.in)
+		if !tc.keep && strings.Contains(got, tc.check) {
+			t.Errorf("%s：疑似凭据没被屏蔽，得到 %q", tc.name, got)
+		}
+		if tc.keep && tc.check != "" && !strings.Contains(got, tc.check) {
+			t.Errorf("%s：不该整段屏蔽正常原因，得到 %q", tc.name, got)
+		}
+		// nextState 是唯一写 detail 的地方，兜底必须真的在它上面。
+		if !tc.keep {
+			_, detail := nextState(errors.New(tc.in), 1, 5)
+			if strings.Contains(detail, tc.check) {
+				t.Errorf("%s：nextState 的 detail 仍含凭据形态: %q", tc.name, detail)
+			}
+		}
+	}
+}
+
 // Start 的兜底：没库或没注入 Retry 就不该起协程（否则会拿 nil db 去扫表）。
 // 这里的 &gorm.DB{} 只用于越过 nil 检查——retry==nil 时 Start 在碰到 db 之前就返回了。
 func TestStartRefusesWithoutDeps(t *testing.T) {

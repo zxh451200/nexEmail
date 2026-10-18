@@ -3,14 +3,19 @@ import type { ModuleRoute } from '@/framework/router/types'
 
 /**
  * 邮箱 webmail 路由（自动发现，不用改路由壳）。
- * perm 统一 mail:view；写操作按钮用 mail:use（Can 包裹）。
+ * perm 按「这个页面实际会打哪条路由」定，不是按「看起来属于邮箱」定：
+ *  - /mail 每次刷新都要 POST /mail/jmap（要 mail:use），只给 mail:view 的角色进来是一片空白，
+ *    所以它要 mail:use；
+ *  - /mail/setup 只读 GET /mail/session（mail:view）；
+ *  - /mail/check 打的是 /maildomains 与 /maildomains/:id/check，要 maildomain:list，
+ *    「体检」按钮另用 maildomain:edit 包裹。
  * group 用框架已有的 'content'，order 排在 maildomain/mailaccount（100）之后。
  */
 export const routes: ModuleRoute[] = [
   {
     path: 'mail',
     component: lazy(() => import('./MailPage')),
-    perm: 'mail:view',
+    perm: 'mail:use',
     menu: { title: 'mail.menu', icon: 'Mail', order: 110, group: 'content' },
   },
   {
@@ -22,7 +27,7 @@ export const routes: ModuleRoute[] = [
   {
     path: 'mail/check',
     component: lazy(() => import('./DomainCheckPage')),
-    perm: 'mail:view',
+    perm: 'maildomain:list',
     menu: { title: 'mail.check.menu', icon: 'ShieldCheck', order: 113, group: 'content' },
   },
   {

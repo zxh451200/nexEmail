@@ -66,7 +66,8 @@ func (s *Service) IssuePassword(ctx context.Context, accountID idgen.ID, f Passw
 	defer func() { password = "" }()
 
 	if err := gw.SetCredential(ctx, m.StalwartDomainID, m.StalwartAccountID, password); err != nil {
-		wrapped := upstreamErr(err)
+		// 唯一出口：响应体（handler）、台账与日志都从这条 wrapped 拿文本，所以口令必须交给它。
+		wrapped := s.upstreamErr(err, password)
 		s.recordSync(ctx, SyncKindPassword, accountID.String(), wrapped, password)
 		return nil, wrapped
 	}

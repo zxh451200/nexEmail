@@ -73,15 +73,23 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 
 ## 权限码
 
-`mail:view`（读 session/邮箱列表/附件）、`mail:use`（JMAP 调用与上传）、`maildomain:*`（域名与体检）、`mailaccount:*`（账号开通、口令与别名）。菜单由 `internal/modules/mail/seed.go` 幂等种入，其他角色到「角色管理」分配。
+`mail:view`（读 session/邮箱列表/附件）、`mail:use`（JMAP 调用与上传、收件人补全）、`maildomain:*`（域名与体检）、`mailaccount:*`（账号开通、口令与别名）。菜单由 `internal/modules/mail/seed.go` 幂等种入，其他角色到「角色管理」分配。
+
+页面按**它实际会打的路由**要权限，不按「看起来属于邮箱」：
+
+- `/#/mail` 每次刷新都要 `POST /mail/jmap`，所以菜单 perm 是 `mail:use`。给它 `mail:view` 的角色进来看到的是一片空白（读邮件也是走那个入口），这是当初配错权限最容易踩的坑。
+- `/#/mail/setup` 只读 `GET /mail/session` → `mail:view` 够。
+- `/#/mail/check` 打的是 `/maildomains` 与 `/maildomains/:id/check` → `maildomain:list`；「开始体检」按钮另用 `Can perm="maildomain:edit"` 包裹，只有 list 的人能看上次结果、不能重跑（重跑会打外部 DNS 并落库）。
+- 收件人补全走 `GET /mail/recipients`（`mail:use`），**不走后台 `GET /users`**：后者要 `user:list`，而「能把邮件发给同事」不该以「能翻后台用户表」为前提。它只回 `{email, displayName}`，且只列本租户已启用、已开通的邮箱；搜索词里的 `%` 与 `_` 会被丢掉（否则输入一个 `%` 等于导出全租户地址）。
 
 别名（`GET/POST/DELETE /mailaccounts/:id/aliases[/:aid]`）走**锁住账号行 → 算全量列表 → 先推上游成功、才改本地台账**的顺序：上游是整数组替换语义，反过来会留下一个永远收不到信的别名，台账就不可信了；两个并发新增如果不串行，后推的那份会少一项。`FOR UPDATE` 会横跨一次上游 HTTP 调用（秒级），这是刻意的取舍——宁可慢，也不要丢别名。上游成功而本地写失败时留一条 `mail_sync_log(kind="alias", target="alias:<账号ID>")`，补偿动作是**整表重推**（`ReconcileAliases`），一次就收敛两种漂移方向。别名长度上限 255，与列宽一致。
 
 
 ## 双轨凭据与审计边界（必须让使用方知道）
 
-- **webmail 路径**：受 NexAdmin 的 RBAC、限流（`mail-proxy` 按用户 240 次/分钟）与操作日志管辖。
-- **第三方邮件客户端**（Outlook、手机邮件 App）：走 IMAP/SMTP/POP 直连 Stalwart，**天然绕过 NexAdmin 的会话与审计**。这是「双轨」决策的固有代价，不是配置漏项。
+- **webmail 路径**：受 NexAdmin 的 RBAC、限流（`mail-proxy` 按用户 240 次/分钟）与操作日志管辖。会话文档下发前会再洗一遍：三个端点钉成同源相对路径，`eventSourceUrl/webSocketUrl/authenticationUrl/refreshUrl` 摘掉，`urn:stalwart:*` 私有能力不下发，文档里任何绝对 http(s) 地址一律收敛成 path+query（实测 capabilities 与 publicUrls 里藏着 Stalwart 自己配置的主机名）。`PushSubscription/set` 显式拒绝——它会让**上游**去访问请求里给的任意 URL，代理不该提供这个跳板。
+- **管理面限流**：`mailaccount-write` 60 次/分钟/用户（增改删、别名、停用），`mailaccount-secret` 10 次/分钟/用户（`/provision` 与签发口令，这两条会打上游并动凭据），`maildomain-write` 60 次/分钟，`maildomain-dns-check` 5 次/分钟（一条体检要打 7 类 DNS 查询，是放大面）。限流挂在权限之后、审计之前，所以被限掉的请求不会写进操作日志。
+- **第三方邮件客户端**（Outlook、手机邮件 App）：走 IMAP/SMTP/POP 直连 Stalwart，**天然绕过 NexAdmin 的会话与审计**。这是「双轨」决策的固有代价，不是配置漏项。后台「客户端配置」页给出的主机名取自部署时的 `NEXADMIN_MAIL_URL`（代理把它作为 `imapHost/smtpHost` 附在 session 里）——各协议同机部署，所以就是那台邮件服务器的主机，不是管理后台的域名。
 - **社区版没有「应用专用口令」这一层**：`x:AppPassword` 的 create 四种字段组合全部 notFound，而且每个账号只允许一把 Password 凭据。所以现实是——**webmail 与第三方客户端共用同一把邮箱口令**，做不到「为某台设备单独签发」「单独吊销某一条」；能做的只有**轮换**（写回一把新口令）与**停用**（清空凭据）。
 - 由此推出一条必须写进界面与运维手册的后果：**轮换口令会让所有客户端与 webmail 的既有会话全部失效**，每台设备都要重新填新口令；停用同理（而且停用会连带把第三方客户端一起挡住）。
 - **一次性明文口令的纪律不变**：明文只在签发那一刻出现在那一个响应里，不外泄、不进日志、不落 localStorage、不进 URL；关窗即不可再取。凭据落库使用 `core/secret` 加密（主密钥 `NEXADMIN_SECRET_KEY` 或 `data/secret.key`）；轮换或停用后 webmail 下一次调用即失效。
@@ -94,7 +102,7 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 
 ## 一期显式不做
 
-Sieve 可视化规则编辑器、日历、JMAP Contacts（收件人补全直接查后台用户）、S/MIME、多账号切换、PWA 离线、插件/主题、**邮件归档**、独立反病毒引擎、推送（无 WebSocket/EventSource 透传，列表靠轮询刷新）。
+Sieve 可视化规则编辑器、日历、JMAP Contacts（收件人补全走 `GET /mail/recipients`，读的是邮箱台账，不是后台用户表，见「权限码」一节）、S/MIME、多账号切换、PWA 离线、插件/主题、**邮件归档**、独立反病毒引擎、推送（既不下发 EventSource/WebSocket，`PushSubscription/set` 也在数据面被直接拒掉；列表靠轮询刷新）。
 
 社区版 Stalwart 的 `Tenant` 对象、Dashboard、告警、投递历史（Message delivery history）属 SELv2 付费面，因此：租户=Stalwart 域；**后台看不到投递队列**，排错需读 Stalwart 自身日志。
 
@@ -166,6 +174,6 @@ NEXADMIN_VERIFY_USER=root NEXADMIN_VERIFY_PASSWORD=123456 NEXADMIN_VERIFY_NAME=n
 
 本机实测结果（2026-10-17，MySQL 8.0.12 与 PostgreSQL 18.6 各跑一遍，全绿）：001–004 迁移在两引擎逐条执行通过、关键列都在；8 个并发抢占同一条 `mail_sync_log` 恰好成功 1 次；running 行不能被二次抢占；stale running 能回到 failed；并发新增两个别名时最后一次推送含两条（把 `FOR UPDATE` 摘掉，这条立刻变红并复现「上游少一个别名」）；重复别名归 409 而不是 500。
 
-**这两条闸覆盖不了 mariadb**（它的 `ADD COLUMN (a,b)` 括号写法与 MySQL 不同，只有解析一致性测试见过），上线到 mariadb 前要重跑一遍。
+**mariadb 这一条没被真库执行过，而且原来那句解释是错的**：本项目的 mariadb 迁移文件与 mysql 的四份**逐字节相同**（001–004 的 md5 全部相等），用的 DDL 也是 `ADD COLUMN a, ADD COLUMN b` 这种一列一写的形式，不存在 `ADD COLUMN (a,b)` 括号写法；解析一致性测试因此**证明不了任何引擎差异**（两份相同 ⇒ 零覆盖）。它现在只是「同一份语法两个引擎都接受」的假设，MariaDB 10.1+ 对 `DATETIME(3)`/`TEXT`/前缀索引都支持，但**假设不等于跑过**。上 mariadb 之前必须拿一个真的 10.x 实例把上面三条闸重跑一遍（本机没有 mariadb，别假设它绿）。
 
 DNS 侧由「域名体检」页逐项检查 MX/SPF/DKIM/DMARC/MTA-STS/TLSRPT/PTR 并给出应填值；直发 25 的前提下这是硬要求。

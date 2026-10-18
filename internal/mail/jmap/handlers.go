@@ -134,9 +134,12 @@ func (h *Handler) Call(c *gin.Context) {
 	}
 	req, err := ParseRequest(body)
 	if err != nil {
-		if err == ErrAdminMethod {
-			h.log.Warn("mail: management method through data proxy denied",
-				zap.Int("bytes", len(body)))
+		// 管理面方法与推送订阅都回 403 并记 warning：前者是越权尝试，
+		// 后者是本项目主动关掉的能力（它会让上游去访问请求里给的 URL）。
+		// 错误串里不含请求内容，可以安全落日志。
+		if err == ErrAdminMethod || err == ErrPushDisabled {
+			h.log.Warn("mail: method through data proxy denied",
+				zap.String("reason", err.Error()), zap.Int("bytes", len(body)))
 			response.Fail(c, response.Forbidden("error.forbidden"))
 			return
 		}

@@ -130,18 +130,18 @@ func (s *Service) doProvision(ctx context.Context, accountID idgen.ID, outSecret
 	// 1) 域（= 租户）先就位。
 	domainID, err := gw.EnsureDomain(ctx, domain)
 	if err != nil {
-		return upstreamErr(err)
+		return s.upstreamErr(err, password)
 	}
 	// 2) 账号 + 初始口令一起创建（上游不接受「先建号再补口令」）。
 	stAccountID, err := gw.EnsureAccount(ctx, domainID, m.Email, password)
 	if err != nil {
-		return upstreamErr(err)
+		return s.upstreamErr(err, password)
 	}
 	// 3) 把这次生成的口令显式写回上游凭据。EnsureAccount 命中已存在的账号时**故意不换口令**
 	//    （幂等，也不该覆盖别人的凭据），少了这一步就会有这种状态：上游建号成功、本地落库失败，
 	//    重试时新生成一把口令存进密文列，上游却还是旧的那把 —— webmail 从此恒 401。
 	if err := gw.SetCredential(ctx, domainID, stAccountID, password); err != nil {
-		return upstreamErr(err)
+		return s.upstreamErr(err, password)
 	}
 	// 配额不下发：实测这一版管理面没有可写的配额属性，quota_mb 只是本地台账。
 	// secret.Default() 在 router 启动时才初始化：每次现取，绝不缓存。
@@ -172,9 +172,13 @@ func (s *Service) doProvision(ctx context.Context, accountID idgen.ID, outSecret
 }
 
 // recordSync 写一条 mail_sync_log。写台账本身失败只记日志，不影响主流程返回值。
-// recordSync 写一条 mail_sync_log。写台账本身失败只记日志，不影响主流程返回值。
-// secrets 是「这次流程刚生成的明文口令」：正常路径上游错误里本来就不含它，
-// 但 detail 是要在后台读的表，所以宁可再做一次打码（纵深防御）。
+//
+// secrets 是「这一次流程手上经手过的明文口令」；recordSync 还自动续上两层，所以调用点
+// 离口令很远（SyncUserRows / Save）也不会漏掉打码参数：
+//   - err 自带的凭据清单（s.upstreamErr 打码时留下的 secretCarrier）；
+//   - 部署级管理凭据（s.guardSecrets）。
+//
+// detail 是后台可读的表，走的是 safeDetail → safeText 这唯一一条打码出口。
 func (s *Service) recordSync(ctx context.Context, kind, target string, err error, secrets ...string) {
 	if err != nil && isClientErr(err) {
 		return // 参数/权限/冲突类问题不进补偿队列，也不值得占一行
@@ -183,7 +187,7 @@ func (s *Service) recordSync(ctx context.Context, kind, target string, err error
 	if err == nil {
 		rec.Status, rec.Detail = SyncStatusSuccess, "完成"
 	} else {
-		rec.Status, rec.Detail = SyncStatusFailed, safeDetail(err, secrets...)
+		rec.Status, rec.Detail = SyncStatusFailed, safeDetail(err, s.guardSecrets(secrets...)...)
 	}
 	if e := s.db.WithContext(ctx).Create(rec).Error; e != nil {
 		s.log.Warn("mailaccount: 写同步日志失败", zap.String("kind", kind), zap.Error(e))

@@ -42,18 +42,13 @@
       "notProvisioned": "该邮箱还没在邮件服务上开通，先开通才能设置口令。",
       "field": {
         "label": "变更备注",
-        "expireDays": "有效期（天）",
         "password": "口令"
       },
       "labelPlaceholder": "例如：2026-10 轮换，交给本人",
-      "expireDaysPlaceholder": "留空表示长期有效",
-      "expireDaysHint": "留空或 0 表示不过期，最长 3650 天。",
-      "expireDaysRange": "有效期需为 0 到 3650 之间的整数",
       "labelRequired": "请填写变更备注",
       "action": {
         "issue": "轮换口令",
-        "copy": "复制",
-        "revoke": "吊销当前口令"
+        "copy": "复制"
       },
       "issuing": "轮换中…",
       "issueFailed": "轮换失败",
@@ -64,16 +59,12 @@
       "copied": "已复制",
       "copyFailed": "浏览器不允许自动复制，请手动选中后复制。",
       "closeAck": "我已保存，关闭",
-      "revokeConfirm": "确认吊销「{{label}}」对应的口令？吊销就是把邮件服务上那唯一一把凭据清空：网页端与所有邮件客户端会立刻无法登录，邮箱和已收到的邮件保留，要重新轮换口令才能恢复。",
-      "revokeSuccess": "已吊销",
-      "revokeFailed": "吊销失败",
       "revoked": "已失效",
       "active": "生效中",
       "unnamed": "未命名的变更记录",
       "createdAt": "创建时间",
       "lastUsedAt": "最近使用",
-      "neverUsed": "从未使用",
-      "appPasswordId": "上游凭据编号"
+      "neverUsed": "从未使用"
     },
     "alias": {
       "title": "收信别名",

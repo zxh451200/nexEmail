@@ -37,6 +37,9 @@ export interface JmapSession {
   downloadUrl: string
   /** 一期无推送，代理不返回该字段（前端退回轮询） */
   eventSourceUrl?: string
+  /** 代理补充：邮件服务的主机名（取自部署时配置的 base），客户端配置页用它 */
+  imapHost?: string
+  smtpHost?: string
   capabilities: Record<string, Record<string, unknown>>
   accounts: Record<Id, JmapAccount>
   primaryAccounts: Record<string, Id>
@@ -140,7 +143,8 @@ export interface Identity {
   name: string
   email: string
   replyTo?: EmailAddress[]
-  signature?: string | null
+  /** 实测属性名是 textSignature（写成 signature 上游不给值），见 jmap.ts 的 Identity/get */
+  textSignature?: string | null
   htmlSignature?: boolean | string | null
   [extra: string]: unknown
 }
@@ -356,20 +360,22 @@ export async function inlineImageDataUrl(accountId: Id, blob: { blobId: Id; type
 }
 
 /* ------------------------------------------------------------------ */
-/* 后台用户检索（收件人补全；内部自用，不实现 JMAP Contacts）              */
+/* 收件人补全（走邮箱台账，不走后台用户表；内部自用，不实现 JMAP Contacts） */
 /* ------------------------------------------------------------------ */
 
-export interface DirectoryUser {
-  id: string
-  username?: string
-  nickname?: string
-  email?: string
-  [extra: string]: unknown
+/** GET /mail/recipients 的一条目录项（后端 internal/modules/mailaccount 的 Recipient） */
+export interface Recipient {
+  email: string
+  displayName: string
 }
 
-/** GET /users?keyword= —— 复用后台用户列表的分页契约 */
-export function searchDirectoryUsers(keyword: string, pageSize = 8) {
-  return api.get<Page<DirectoryUser>>('/users', { keyword, page: 1, pageSize })
+/**
+ * GET /mail/recipients?keyword= —— 本租户内已开通、已启用的邮箱地址。
+ * 刻意不用后台的 GET /users：那条要 user:list 权限，「能把邮件发给同事」不该以
+ * 「能翻后台用户表」为前提，而且它回的是用户行（含 id、用户名），邮箱侧用不上。
+ */
+export function searchRecipients(keyword: string, limit = 8) {
+  return api.get<Recipient[]>('/mail/recipients', { keyword, limit })
 }
 
 /* ------------------------------------------------------------------ */
@@ -438,24 +444,8 @@ export function roleKeyOfMailbox(mb: Mailbox): string | null {
   return role && ROLE_KEYS[role] ? ROLE_KEYS[role] : null
 }
 
-export function isUnread(email: Email | undefined): boolean {
-  return !!email && email.keywords?.['\\Seen'] !== true
-}
-
-export function isFlagged(email: Email | undefined): boolean {
-  return !!email && email.keywords?.['\\Flagged'] === true
-}
-
-/** 邮件关键字标签：标星 / 已回复 / 已转发 / 垃圾 */
-export function keywordsLabel(keywords: Keywords | undefined, t: (key: string) => string): string[] {
-  const out: string[] = []
-  if (!keywords) return out
-  if (keywords['\Flagged']) out.push(t('mail.tag.flagged'))
-  if (keywords['\Answered']) out.push(t('mail.tag.answered'))
-  if (keywords['\Forwarded']) out.push(t('mail.tag.forwarded'))
-  if (keywords['$junk']) out.push(t('mail.tag.junk'))
-  return out
-}
+/** 邮件关键字标签与未读/标星判定在 keywords.ts（纯函数，能被 node --test 跑到） */
+export { firstUsableAccount, isFlagged, isUnread, keywordsLabel } from './keywords'
 
 export function formatBytes(n: number | undefined | null): string {
   if (!n || n < 0) return '0 B'

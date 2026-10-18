@@ -118,6 +118,93 @@ func TestRewriteForBrowserPinsEndpointsToStrips(t *testing.T) {
 	}
 }
 
+// 实测上游 session 除三个主端点外还带绝对地址（capabilities 里的 blobUrl、publicUrls），
+// 主机名是 Stalwart 自己配的（https://mail.local.test/…）。这些一律不许原样下发给浏览器。
+func TestRewriteForBrowserLeavesNoUpstreamHost(t *testing.T) {
+	doc := map[string]any{
+		"apiUrl": "https://mail.local.test/jmap/",
+		"capabilities": map[string]any{
+			"urn:ietf:params:jmap:core": map[string]any{
+				"blobUrl":     "https://mail.local.test/jmap/blob/{accountId}/{blobId}/{type}?name={name}",
+				"downloadUrl": "https://mail.local.test/jmap/download/a/b?access_token=never",
+			},
+			"urn:stalwart:jmap": map[string]any{"management": true},
+		},
+		"publicUrls": []any{"https://mail.local.test/public/a", "already-relative"},
+		"username":   "u@x.test",
+	}
+	out := RewriteForBrowser(doc)
+
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "mail.local.test") {
+		t.Fatalf("上游主机名仍下发给浏览器: %s", raw)
+	}
+	if strings.Contains(string(raw), "urn:stalwart") {
+		t.Fatalf("私有能力名不该下发: %s", raw)
+	}
+	caps, ok := out["capabilities"].(map[string]any)
+	if !ok {
+		t.Fatalf("capabilities 形状变了: %T", out["capabilities"])
+	}
+	core, ok := caps["urn:ietf:params:jmap:core"].(map[string]any)
+	if !ok {
+		t.Fatal("标准能力被误删")
+	}
+	if blob, _ := core["blobUrl"].(string); !strings.HasPrefix(blob, "/jmap/blob/") {
+		t.Errorf("blobUrl 该收成同源路径，实际 %q", blob)
+	}
+	if _, ok := caps["urn:stalwart:jmap"]; ok {
+		t.Error("urn:stalwart: 能力没被摘掉")
+	}
+	// 绝不能就地改写缓存里的那份上游文档
+	src, _ := json.Marshal(doc)
+	if !strings.Contains(string(src), "mail.local.test") {
+		t.Error("改写动了源文档（session 缓存会被污染）")
+	}
+}
+
+// 一期不下发 push 端点，也不接受会驱动上游去访问任意 URL 的订阅请求。
+func TestParseRequestRefusesPushSubscription(t *testing.T) {
+	body := []byte(`{"using":["urn:ietf:params:jmap:core"],"methodCalls":[["PushSubscription/set",{"accountId":"A1"},"c"]]}`)
+	if _, err := ParseRequest(body); !errors.Is(err, ErrPushDisabled) {
+		t.Fatalf("err = %v, 期望 ErrPushDisabled", err)
+	}
+	// 方法名大小写换着写也不放过（JMAP 区分大小写，但我们不因此放宽）
+	for _, name := range []string{"PushSubscription/set", "pushsubscription/SET", "PUSHSubScription/set"} {
+		b := []byte(`{"using":["urn:ietf:params:jmap:core"],"methodCalls":[["` + name + `",{"accountId":"A1"},"c"]]}`)
+		if _, err := ParseRequest(b); !errors.Is(err, ErrPushDisabled) {
+			t.Errorf("%s 应被拒绝，得到 %v", name, err)
+		}
+	}
+	// 相邻的真实能力不能被误伤
+	okBody := []byte(`{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/get",{"accountId":"A1"},"c"]]}`)
+	if _, err := ParseRequest(okBody); err != nil {
+		t.Errorf("Email/get 被误拒: %v", err)
+	}
+}
+
+// base 里若手滑写了 userinfo，那串凭据会跟进每个出站地址与错误信息。
+func TestTrimAdminBaseDropsUserinfo(t *testing.T) {
+	cases := map[string]string{
+		"https://admin:s3cret@mail.corp/":     "https://mail.corp",
+		"https://mail.corp":                   "https://mail.corp",
+		"https://user:pw@mail.corp:8443/jmap": "https://mail.corp:8443/jmap",
+		"":                                    "",
+		"not a url with spaces":               "not a url with spaces",
+	}
+	for in, want := range cases {
+		if got := trimAdminBase(in); got != want {
+			t.Errorf("trimAdminBase(%q) = %q, 期望 %q", in, got, want)
+		}
+	}
+	if strings.Contains(trimAdminBase("https://admin:s3cret@mail.corp"), "s3cret") {
+		t.Error("凭据没被剥掉")
+	}
+}
+
 // 模板展开必须让「值经过编码后仍能被服务端原样解回」——type 里的斜杠尤其关键。
 func TestExpandValuesRoundTrip(t *testing.T) {
 	tpl := "/api/v1/mail/blob/{accountId}/{blobId}?type={type}&name={name}"

@@ -16,6 +16,8 @@ var (
 	ErrNoAccount   = errors.New("mail: request carries no account")
 	ErrNotOwned    = errors.New("mail: account does not belong to this user")
 	ErrAdminMethod = errors.New("mail: management methods are not reachable from the proxy")
+	// ErrPushDisabled：推送订阅会让上游去访问请求里给的 URL，一期不下发也不接受这个能力。
+	ErrPushDisabled = errors.New("mail: push subscriptions are disabled")
 )
 
 // managementURN 是 Stalwart 私有命名空间；出现在 using 里就说明请求想碰管理面。
@@ -59,6 +61,12 @@ func ParseRequest(body []byte) (*Request, error) {
 		if strings.HasPrefix(strings.ToLower(name), "x:") {
 			return nil, ErrAdminMethod
 		}
+		// 一期不做推送：session 里的 eventSourceUrl / webSocketUrl 已经从下发中摘掉，
+		// 浏览器正常情况下不会调这条。仍然显式拒绝，因为 PushSubscription/set 是让**上游**
+		// 去访问调用方随便填的一个 URL —— 代理不该提供这个跳板。
+		if strings.EqualFold(name, "PushSubscription/set") {
+			return nil, ErrPushDisabled
+		}
 		r.Methods = append(r.Methods, name)
 
 		args, ok := call[1].(map[string]any)
@@ -88,6 +96,9 @@ func ParseRequest(body []byte) (*Request, error) {
 // RewriteForBrowser 把上游 session 文档改成指向代理的文档：
 // 三个端点换成本系统相对路径，并把会绕过代理的入口整个摘掉
 // （推送/WebSocket/上游 OAuth 端点都不下发给浏览器）。
+// 剩下的值再统一洗一遍：文档里任何绝对 http(s) 地址都收敛成同源路径，
+// 因为 capabilities 与 publicUrls 里还藏着上游自己主机名的 URL（实测），
+// 而浏览器只应该跟我们说话。
 func RewriteForBrowser(doc map[string]any) map[string]any {
 	out := make(map[string]any, len(doc))
 	for k, v := range doc {
@@ -99,7 +110,56 @@ func RewriteForBrowser(doc map[string]any) map[string]any {
 	for _, drop := range []string{"eventSourceUrl", "webSocketUrl", "authenticationUrl", "refreshUrl"} {
 		delete(out, drop)
 	}
+	// 私有能力名不下发：数据面本来就拒绝带 urn:stalwart: 的请求（见 ParseRequest），
+	// 留在 session 里只是告诉浏览器「这儿有个管理面」，除了招试探没有别的用处。
+	// 这里换一个新 map，绝不原地改缓存里的上游文档。
+	if caps, ok := out["capabilities"].(map[string]any); ok {
+		kept := make(map[string]any, len(caps))
+		for name, v := range caps {
+			if strings.HasPrefix(strings.ToLower(name), "urn:stalwart:") {
+				continue
+			}
+			kept[name] = v
+		}
+		out["capabilities"] = kept
+	}
+	for k, v := range out {
+		out[k] = scrubAbsoluteURLs(v)
+	}
 	return out
+}
+
+// scrubAbsoluteURLs 递归地把文档里的绝对 http(s) 地址换成同源相对路径（保留 path 与 query）。
+// 解析不出路径的地址一律丢掉（返回空串），宁可让调用点显式失败，也不把上游主机名交给浏览器。
+func scrubAbsoluteURLs(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, e := range t {
+			out[k] = scrubAbsoluteURLs(e)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = scrubAbsoluteURLs(e)
+		}
+		return out
+	case string:
+		if !strings.HasPrefix(strings.ToLower(t), "http://") && !strings.HasPrefix(strings.ToLower(t), "https://") {
+			return t
+		}
+		u, err := url.Parse(t)
+		if err != nil || !strings.HasPrefix(u.Path, "/") {
+			return ""
+		}
+		if u.RawQuery != "" {
+			return u.Path + "?" + u.RawQuery
+		}
+		return u.Path
+	default:
+		return v
+	}
 }
 
 // Expand 按 JMAP 的 URI 模板规则展开占位符。
