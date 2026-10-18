@@ -38,7 +38,9 @@ export function keywordsLabel(keywords: Keywords | undefined, t: (key: string) =
  * 不能直接拿列表第一行 —— 没开通的行没有凭据，代理会 403，用户看到的是空白邮箱。
  */
 export function firstUsableAccount(list: MailAccountItem[] | undefined): MailAccountItem | undefined {
-  return list?.find((a) => a.provisioned && a.stalwartAccountId !== '')
+  // trim 不是洁癖：一栏空白字符串在代理侧会拼出一个不存在的 accountId，
+  // 表现是「进了邮箱页但全是 403」，比挑到可用行更难查。
+  return list?.find((a) => a.provisioned && a.stalwartAccountId.trim() !== '')
 }
 
 /**
@@ -105,9 +107,11 @@ export function setWriteFailed(
     return { failed: false }
   }
   const nu = res.notUpdated
-  if (nu && Object.keys(nu).length > 0) {
-    return { failed: true, reason: reasonOf(nu[alias] ?? Object.values(nu)[0]) ?? 'notUpdated' }
+  if (nu && Object.prototype.hasOwnProperty.call(nu, alias)) {
+    return { failed: true, reason: reasonOf(nu[alias]) ?? 'notUpdated' }
   }
+  // notUpdated 里只有**别人**的键不算本次失败：批量写里部分成功是正常形态，
+  // 把邻居的失败报成本次失败会让调用方丢掉一次真实成功的写入。
   if (!res.updated || !Object.prototype.hasOwnProperty.call(res.updated, alias)) {
     return { failed: true, reason: 'jmap/missing-updated-entry' }
   }
@@ -140,7 +144,7 @@ export function createdIdOf(res: SetLike, alias: string): { ok: boolean; id?: st
  */
 export function vacationSetOutcome(res: SetLike, existingId?: string | null): { ok: boolean; id?: string } {
   if (existingId) {
-    if (res.notUpdated && Object.keys(res.notUpdated).length > 0) return { ok: false }
+    if (res.notUpdated && Object.prototype.hasOwnProperty.call(res.notUpdated, existingId)) return { ok: false }
     if (res.updated && Object.prototype.hasOwnProperty.call(res.updated, existingId)) return { ok: true, id: existingId }
     return { ok: false }
   }

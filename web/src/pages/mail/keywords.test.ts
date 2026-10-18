@@ -109,3 +109,24 @@ test('createdIdOf：键在但抠不出 id 也算失败（否则草稿会重复�
   assert.equal(setWriteFailed({ updated: {}, notUpdated: { e1: { type: 'ifInStateMismatch' } } }, 'e1', 'update').failed, true)
   assert.equal(setWriteFailed({}, 'e1', 'update').failed, true)
 })
+
+test('边界：别人的失败不算到我头上，脏数据不放行', () => {
+  // 批量写里 notUpdated 只有别的 id：本次的键在 updated 里 ⇒ 本次成功
+  assert.equal(setWriteFailed({ updated: { e1: null }, notUpdated: { e2: { type: 'serverUnavailable' } } }, 'e1', 'update').failed, false)
+  // 本次的键两处都没有 ⇒ 没有写入证据，仍算失败
+  assert.equal(setWriteFailed({ updated: {}, notUpdated: { e2: {} } }, 'e1', 'update').failed, true)
+  // alias 缺失时不擅自判定
+  assert.equal(setWriteFailed({ notUpdated: { e2: {} } }, null, 'update').failed, false)
+
+  // VacationResponse：别人的键不影响本次判定
+  assert.equal(vacationSetOutcome({ updated: { singleton: null }, notUpdated: { other: {} } }, 'singleton').ok, true)
+  assert.equal(vacationSetOutcome({ updated: {}, notUpdated: { singleton: { type: 'invalidProperties' } } }, 'singleton').ok, false)
+
+  // 上限为负/NaN 属于配置坏掉，此时不许前端替代理做主
+  assert.equal(exceedsAttachmentLimit(1024, -1), false)
+  assert.equal(exceedsAttachmentLimit(Number.NaN, 1024), false)
+
+  // 只填空白的 accountId 是脏数据：不能当可用行（否则进页面就是一片 403）
+  const dirty = { id: '1', email: 'a@x.test', stalwartAccountId: '   ', provisioned: true, displayName: '', quotaMb: 0, status: '1' }
+  assert.equal(firstUsableAccount([dirty]), undefined)
+})
