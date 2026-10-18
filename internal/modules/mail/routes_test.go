@@ -103,3 +103,46 @@ func TestDataPlaneRoutesAllCarryRateLimit(t *testing.T) {
 	}
 	t.Logf("已带限流的数据面路由 %d 条", len(chains))
 }
+
+// 数据面这几条路由**不许挂操作日志审计中间件**：`POST /mail/jmap` 的请求体就是整封草稿
+// （JMAP 的 set 全在这个入口里），`/mail/blob/*` 的请求体是附件原文，而 logmod 会把请求体
+// 存进 `sys_oper_log`（上限 8KB）——挂上去等于把邮件正文抄进操作日志，直接违背
+// 「我们侧零邮件正文副本」这条定案。module.go 里只有注释守着这件事，注释挡不住
+// 「AGENTS.md 第 3 条说写操作路由要挂 logmod」这种好意的改动，所以钉在这里。
+//
+// 判定看的是**真实注册出来的处理链函数名**（gin 的 HandlerNames），不是源码里有没有 import：
+// 这样将来谁在别的文件里给这几条路由补中间件也一样会红。
+// 大小写敏感是故意的：限流那条叫 `middleware.RateLimit.func1`（小写 m），
+// 而审计中间件叫 `...log.(*Service).Middleware.func1`（大写 M），用它就能区分两者。
+// 要认两个名字，只认一个就是半瞎的闸：`...log.(*Service).Middleware.func1` 是 AGENTS.md
+// 第 3 条教的写法（大小写敏感是故意的：限流那条叫 `middleware.RateLimit.func1`，小写 m）；
+// 而 `mail.audit.func1` 是**本仓库两个兄弟模块实际在用的写法**（mailaccount 的
+// `func audit(typ string)` 里包了一层 logmod）——只认 Middleware 恰好会漏掉这种最可能被
+// 照抄过来的形式，所以先拿一次性探针把真注册出来的函数名打出来，再决定闸认什么。
+// 未覆盖的一半：再起一个叫别的名字的 helper（既不含 Middleware 也不含 audit）这条看不见；
+// 本闸只保证「按现成的两种写法挂审计」一定会红。
+func TestDataPlaneRoutesCarryNoBodyLoggingMiddleware(t *testing.T) {
+	chains := registerAndCapture(t)
+	if len(chains) == 0 {
+		t.Fatal("一条 /mail 数据面路由都没注册上，测试等于没跑")
+	}
+	// 只查会带正文的入口：session/accounts/recipients 的请求体是空的或只有查询词，
+	// 抄进日志不构成本条要防的问题（真正会抄正文的是 jmap 与 blob）。
+	bodyBearing := map[string]bool{"POST /mail/jmap": true, "POST /mail/blob/:accountId": true}
+	bad := []string{}
+	for key, names := range chains {
+		methodPath := strings.ReplaceAll(key, "/api/v1", "")
+		if !bodyBearing[methodPath] {
+			continue
+		}
+		for _, n := range names {
+			if strings.Contains(n, "Middleware") || strings.Contains(n, ".audit") {
+				bad = append(bad, methodPath+" ← "+n)
+			}
+		}
+	}
+	if len(bad) > 0 {
+		t.Fatalf("数据面入口挂了会记录请求体的审计中间件，邮件正文会被抄进 sys_oper_log：%v", bad)
+	}
+	t.Logf("带正文的数据面入口确认无审计中间件：%v", len(bodyBearing))
+}
