@@ -104,6 +104,8 @@
       "useRawAddress": "没有匹配的同事，回车直接使用该地址",
       "removeRecipient": "移除该收件人",
       "addAttachment": "添加附件",
+      "attachmentLimit": "单个附件上限 {{limit}}",
+      "attachmentTooLarge": "附件 {{name}}（{{size}}）超过单个 {{limit}} 的上限，未上传",
       "removeAttachment": "移除附件",
       "quoteAttached": "已带上原文引用",
       "removeQuote": "去掉引用",

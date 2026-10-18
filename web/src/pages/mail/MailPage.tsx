@@ -705,6 +705,7 @@ export default function MailPage() {
           identityId={identityId}
           identities={identities}
           onIdentityChange={setPickedIdentityId}
+          maxAttachmentBytes={session.data?.maxAttachmentBytes}
           draftsMailboxId={draftsMailbox?.id ?? null}
           sentMailboxId={sentMailbox?.id ?? null}
           fromAddress={{ email: chosenIdentity?.email ?? account?.email ?? session.data?.username ?? '', name: chosenIdentity?.name }}
@@ -748,6 +749,7 @@ export default function MailPage() {
         identityId={identityId}
         identities={identities}
         onIdentityChange={setPickedIdentityId}
+        maxAttachmentBytes={session.data?.maxAttachmentBytes}
         draftsMailboxId={draftsMailbox?.id ?? null}
         sentMailboxId={sentMailbox?.id ?? null}
         fromAddress={{ email: chosenIdentity?.email ?? account?.email ?? session.data?.username ?? '', name: chosenIdentity?.name }}

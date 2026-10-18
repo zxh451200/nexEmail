@@ -20,6 +20,7 @@ import { Button } from '@/framework/ui/button'
 import { Input } from '@/framework/ui/input'
 import { cn } from '@/lib/utils'
 import {
+  exceedsAttachmentLimit,
   formatBytes,
   formatFullDate,
   uploadBlob as uploadMailBlob,
@@ -62,6 +63,8 @@ export interface ComposerProps {
   /** 全部可选身份（实测：别名各算一个 Identity）。只有 1 个时不显示选择器 */
   identities?: IdentityOption[]
   onIdentityChange?: (id: Id) => void
+  /** 代理下发的单附件上限（字节）。缺省时不在本地拦，交给代理拒 */
+  maxAttachmentBytes?: number
   /** 草稿箱 mailboxId */
   draftsMailboxId: Id | null
   /** 发送成功后要把草稿从哪个邮箱移走（通常是已发送，或直接销毁） */
@@ -137,6 +140,7 @@ export function Composer({
   fromAddress,
   identities,
   onIdentityChange,
+  maxAttachmentBytes,
   seed,
   onSettled,
   onDraftChange,
@@ -299,6 +303,16 @@ export function Composer({
   const onPickFiles = async (files: FileList | null) => {
     if (!files || files.length === 0 || !accountId) return
     for (const file of Array.from(files)) {
+      // 代理下发它自己的单附件上限（session 的 maxAttachmentBytes）。超限就在这里拒掉：
+      // 传完 40MB 才收到一条拒绝，等于让人白等一趟上传。
+      if (exceedsAttachmentLimit(file.size, maxAttachmentBytes)) {
+        toast.error(t('mail.compose.attachmentTooLarge', {
+          name: file.name,
+          size: formatBytes(file.size),
+          limit: formatBytes(maxAttachmentBytes),
+        }))
+        continue
+      }
       const placeholder: PendingAttachment = {
         blobId: '',
         size: file.size,
@@ -584,6 +598,10 @@ export function Composer({
               aria-label={t('mail.compose.addAttachment')}
               onChange={(e) => void onPickFiles(e.target.files)}
             />
+            {/* 上限由代理下发，说清楚比让人试错便宜：超限的文件在本地就拒，不白跑一趟上传 */}
+            {maxAttachmentBytes ? (
+              <span className="text-xs text-muted-foreground">{t('mail.compose.attachmentLimit', { limit: formatBytes(maxAttachmentBytes) })}</span>
+            ) : null}
             {saveError ? <span className="num min-w-0 max-w-full truncate text-xs text-destructive">{saveError}</span> : null}
           </div>
           {attachments.length > 0 ? (

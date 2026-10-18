@@ -104,6 +104,8 @@
       "useRawAddress": "No colleague matched; press Enter to use this address",
       "removeRecipient": "Remove recipient",
       "addAttachment": "Attach",
+      "attachmentLimit": "{{limit}} per attachment",
+      "attachmentTooLarge": "{{name}} ({{size}}) is over the {{limit}} attachment limit; not uploaded",
       "removeAttachment": "Remove attachment",
       "quoteAttached": "Original message quoted below",
       "removeQuote": "Remove quote",

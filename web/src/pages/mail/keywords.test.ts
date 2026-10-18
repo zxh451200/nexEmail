@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { firstUsableAccount, isFlagged, isUnread, keywordsLabel, sessionHasCapability } from './keywords.ts'
+import { exceedsAttachmentLimit, firstUsableAccount, isFlagged, isUnread, keywordsLabel, sessionHasCapability } from './keywords.ts'
 
 const idt = (k: string) => k
 
@@ -52,4 +52,15 @@ test('firstUsableAccount 跳过没开通的行，不看列表第一位', () => {
   assert.equal(firstUsableAccount([mk('d', '', true)]), undefined)
   assert.equal(firstUsableAccount([]), undefined)
   assert.equal(firstUsableAccount(undefined), undefined)
+})
+
+test('附件只在知道上限时本地拦，不知道就交给代理拒', () => {
+  const MB = 1024 * 1024
+  assert.equal(exceedsAttachmentLimit(26 * MB, 25 * MB), true)
+  // 边界：正好等于上限要放行（代理也是「大于才拒」，前端不许比代理更严）
+  assert.equal(exceedsAttachmentLimit(25 * MB, 25 * MB), false)
+  assert.equal(exceedsAttachmentLimit(24 * MB, 25 * MB), false)
+  // 老后端没下发上限：不许自己编一个数字把人拦下
+  assert.equal(exceedsAttachmentLimit(500 * MB, undefined), false)
+  assert.equal(exceedsAttachmentLimit(500 * MB, 0), false)
 })

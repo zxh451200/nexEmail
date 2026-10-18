@@ -190,6 +190,10 @@ func (p *Proxy) session(ctx context.Context, cred string) (*session, error) {
 		doc["imapHost"] = u.Hostname()
 		doc["smtpHost"] = u.Hostname()
 	}
+	// 代理自己的单附件上限（后台「系统设置」的 mail.max_attachment_mb，默认 25MB）。
+	// 前端需要它才能**在上传之前**就拦住：上游的 maxSizeUpload 是另一回事，
+	// 真正卡住人的是这个代理，让用户传完 40MB 才收到拒绝等于白传一趟。
+	doc["maxAttachmentBytes"] = p.opts.MaxBlob
 	p.mu.Lock()
 	p.evictLocked()
 	p.sess[key] = s

@@ -766,9 +766,11 @@ defineMock([
       username: people.me.email,
       // 全部指向本站代理；不含 eventSourceUrl（一期无推送）
       apiUrl: `${BASE}/mail/jmap`,
-      // 代理按部署配置的 base 补的主机名（第三方客户端配置页用），mock 给同源形状
+      // 代理按部署配置补的主机名（第三方客户端配置页用），mock 给同源形状
       imapHost: 'mail.nexmail.dev',
       smtpHost: 'mail.nexmail.dev',
+      // 代理自己的单附件上限（mail.max_attachment_mb=25）：撰写框靠它做上传前拦截
+      maxAttachmentBytes: 25 * 1024 * 1024,
       uploadUrl: `${BASE}/mail/blob/{accountId}`,
       // 与后端代理改写的形状保持一致（internal/mail/jmap/jmap.go 的 ProxyDownloadURL）：
       // type 里带斜杠，只能放 query，否则前端展开出来的地址与真代理路由对不上，mock 就永远测不到真实形状。

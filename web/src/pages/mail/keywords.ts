@@ -51,3 +51,13 @@ export function sessionHasCapability(session: JmapSession | undefined, cap: stri
   if (!session || !cap) return false
   return Object.prototype.hasOwnProperty.call(session.capabilities ?? {}, cap)
 }
+
+/**
+ * 附件是否超过代理给的上限（session 的 `maxAttachmentBytes`）。
+ * 上限不知道（老后端/没下发）就返回 false —— 这时由代理拒，前端不许自己编一个数，
+ * 否则会拒掉本来允许的文件。边界：正好等于上限算允许（代理也是「大于才拒」）。
+ */
+export function exceedsAttachmentLimit(sizeBytes: number, limitBytes: number | undefined): boolean {
+  if (!limitBytes || limitBytes <= 0) return false
+  return sizeBytes > limitBytes
+}

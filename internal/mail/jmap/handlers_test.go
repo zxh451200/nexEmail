@@ -217,6 +217,10 @@ func TestSessionStripsUpstreamEndpoints(t *testing.T) {
 	if body := w.Body.String(); strings.Contains(body, "http://127.0.0.1") || strings.Contains(body, "https://127.0.0.1") {
 		t.Fatalf("session 里还留着上游绝对地址: %s", body)
 	}
+	// 代理自己的附件上限必须下发：前端要在「上传之前」就拦，而不是让人传完 40MB 再收一条拒绝。
+	if mb, ok := env.Data["maxAttachmentBytes"].(float64); !ok || mb != 1<<20 {
+		t.Errorf("maxAttachmentBytes = %v, 期望代理配置的 %d 字节", env.Data["maxAttachmentBytes"], int64(1<<20))
+	}
 }
 
 func TestUploadBlocksDangerousExtension(t *testing.T) {

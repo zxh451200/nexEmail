@@ -40,6 +40,8 @@ export interface JmapSession {
   /** 代理补充：邮件服务的主机名（取自部署时配置的 base），客户端配置页用它 */
   imapHost?: string
   smtpHost?: string
+  /** 代理补充：单附件上限（字节），来自后台 mail.max_attachment_mb。撰写框用它做上传前拦截 */
+  maxAttachmentBytes?: number
   capabilities: Record<string, Record<string, unknown>>
   accounts: Record<Id, JmapAccount>
   primaryAccounts: Record<string, Id>
@@ -445,7 +447,7 @@ export function roleKeyOfMailbox(mb: Mailbox): string | null {
 }
 
 /** 邮件关键字标签与未读/标星判定在 keywords.ts（纯函数，能被 node --test 跑到） */
-export { firstUsableAccount, isFlagged, isUnread, keywordsLabel, sessionHasCapability } from './keywords'
+export { exceedsAttachmentLimit, firstUsableAccount, isFlagged, isUnread, keywordsLabel, sessionHasCapability } from './keywords'
 
 export function formatBytes(n: number | undefined | null): string {
   if (!n || n < 0) return '0 B'

@@ -101,6 +101,7 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 - 由此推出一条必须写进界面与运维手册的后果：**轮换口令会让所有客户端与 webmail 的既有会话全部失效**，每台设备都要重新填新口令；停用同理（而且停用会连带把第三方客户端一起挡住）。
 - **一次性明文口令的纪律不变**：明文只在签发那一刻出现在那一个响应里，不外泄、不进日志、不落 localStorage、不进 URL；关窗即不可再取。凭据落库使用 `core/secret` 加密（主密钥 `NEXADMIN_SECRET_KEY` 或 `data/secret.key`）；轮换或停用后 webmail 下一次调用即失效。
 - **附件被代理拒掉时给的是具体原因**，五种各一句（缺文件类型 / 类型被策略拦截 / 分块无可信长度 / 0 字节 / 超过上限），文案在 `config/locales/{zh-CN,en-US}.yaml`，`internal/mail/jmap/locale_test.go` 会逐 key 取一遍——少一条文案用户就会看见裸 key。撰写框不再自己补一条与原因无关的「上传失败」：请求没设 `silent`，框架已经把后端那句弹出来了，再补一条等于同一件事两句话还盖掉有用的那句。
+- **单附件上限由代理下发**（`GET /mail/session` 的 `maxAttachmentBytes`，值来自后台 `mail.max_attachment_mb`，默认 25MB），撰写框据此**在上传之前**就拦下超限文件，附件条旁边也写明上限。这与上游的 `maxSizeUpload` 不是一回事：真正卡住人的是这个代理，让人传完 40MB 才收到拒绝等于白跑一趟。上限没下发时前端**不许自己编一个数**，照旧交给代理拒；边界是「等于上限放行」，前端不许比代理更严（`exceedsAttachmentLimit` 两条都断言了）。
 - `POST /mailaccounts/:id/passwords`（写回并回显一次性明文）**故意不挂操作日志中间件**：`modules/log` 会把响应体原样存进操作日志，而这条响应含明文。留痕改由 `mail_sync_log`（只记 id，不记口令）。
 - **二因子只能落在 Stalwart 侧（TOTP）**。NexAdmin 框架当前**没有** MFA/TOTP 实现，不要假设后台这一侧能挡。
 
