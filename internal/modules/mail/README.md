@@ -181,3 +181,18 @@ NEXADMIN_VERIFY_USER=root NEXADMIN_VERIFY_PASSWORD=123456 NEXADMIN_VERIFY_NAME=n
 **mariadb 这一条没被真库执行过，而且原来那句解释是错的**：本项目的 mariadb 迁移文件与 mysql 的四份**逐字节相同**（001–004 的 md5 全部相等），用的 DDL 也是 `ADD COLUMN a, ADD COLUMN b` 这种一列一写的形式，不存在 `ADD COLUMN (a,b)` 括号写法；解析一致性测试因此**证明不了任何引擎差异**（两份相同 ⇒ 零覆盖）。它现在只是「同一份语法两个引擎都接受」的假设，MariaDB 10.1+ 对 `DATETIME(3)`/`TEXT`/前缀索引都支持，但**假设不等于跑过**。上 mariadb 之前必须拿一个真的 10.x 实例把上面三条闸重跑一遍（本机没有 mariadb，别假设它绿）。
 
 DNS 侧由「域名体检」页逐项检查 MX/SPF/DKIM/DMARC/MTA-STS/TLSRPT/PTR 并给出应填值；直发 25 的前提下这是硬要求。
+
+## 起服烟测（本机，一次性空库）
+
+编译全绿不等于起得来。用 fresh PostgreSQL 走完向导再重启，验的都是只有真进程才会暴露的东西：
+
+| 检查 | 结果 |
+| --- | --- |
+| 向导五步（writeConfig / migrate / seed / createAdmin / writeMark） | 全 done，含 001–004 业务迁移与菜单种子 |
+| 模块路由注册 | 252 条，无同 method+path 冲突 panic；`GET /api/v1/mail/recipients` 在列 |
+| 没配上游时的降级 | 两条 WARN（`mailaccount: 未配置邮件服务，补偿 worker 不启动`、`mail: 未配置 NEXADMIN_MAIL_URL，webmail 数据面将返回 503`），服务照常起 |
+| 登录后取收件人 | `GET /mail/recipients?keyword=li` → 200 `[]`（这条 `LOWER(col) LIKE ?` 真的在库里跑过） |
+| 数据面拒管理对象 | 带 `x:Domain/get`／`urn:stalwart:jmap` → 403（日志 reason=management methods…）；带 `PushSubscription/set` → 403（reason=push subscriptions are disabled） |
+| DNS 体检限流 | 连打 `POST /maildomains/1/check`：第 1–5 次 404（域不存在，说明真进了 handler），第 6–7 次 429 |
+
+安全边界：库是一次性空库，端口另配（18080，不与任何在跑的实例撞），`NEXADMIN_SECRET_KEY` 只在环境变量里；跑完删库，并删掉向导写出的 `config/config.yaml` 与 `data/` 里的初始化产物（`.gitkeep` 留着）。
