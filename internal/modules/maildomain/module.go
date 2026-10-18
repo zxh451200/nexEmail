@@ -2,9 +2,12 @@ package maildomain
 
 import (
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"nexemail/core"
+	"nexemail/internal/mail/settings"
+	"nexemail/internal/mail/stalwart"
 )
 
 // 与 internal/modules/modules.go 里的空导入配合：init 注册，main.go 不用再改。
@@ -24,7 +27,17 @@ func (module) SeedOnStartup(db *gorm.DB) error { return seedMenus(db) }
 
 // Register 注册路由（/api/v1 下，默认要求登录），权限码 maildomain:list / maildomain:edit / maildomain:delete。
 func (module) Register(r *gin.RouterGroup, d *core.Deps) {
-	h := NewHandler(NewService(d.DB, WithLogger(d.Log)))
+	// 配好了管理面就让体检自己解析 DKIM selector（实测 dnsZoneFile 里就是权威答案，
+	// 不该让管理员去 WebAdmin 手抄）；没配也不报错，退回人工填写的 selector。
+	opts := []Option{WithLogger(d.Log)}
+	cfg, cfgErr := settings.Load(d.DB)
+	switch {
+	case cfgErr != nil:
+		d.Log.Warn("maildomain: 读取邮箱配置失败，DKIM selector 只能按人工填写查", zap.Error(cfgErr))
+	case cfg.Ready():
+		opts = append(opts, WithZoneRecords(stalwart.New(cfg)))
+	}
+	h := NewHandler(NewService(d.DB, opts...))
 	r.GET("/maildomains", core.Perm("maildomain:list"), h.List)
 	r.GET("/maildomains/:id", core.Perm("maildomain:list"), h.Get)
 	r.POST("/maildomains", core.Perm("maildomain:edit"), audit("create"), h.Create)

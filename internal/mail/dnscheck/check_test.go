@@ -128,7 +128,7 @@ func TestDKIMSkippedWithoutSelector(t *testing.T) {
 	if it.Found {
 		t.Fatal("没有选择器时 DKIM 不该被判为通过")
 	}
-	if !strings.Contains(it.Hint, "dkim_selector") {
+	if !strings.Contains(it.Hint, "选择器") {
 		t.Fatalf("Hint 应说明是选择器缺失，实际 %q", it.Hint)
 	}
 	if strings.Contains(it.Host, "._domainkey") && !strings.HasPrefix(it.Host, ".") {

@@ -45,9 +45,9 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 | SCIM | `/scim/v2/Users` 返回 403 `SCIM provisioning is only available in the Enterprise edition`，域对象上还有 `allowScimProvisioning:false` |
 | 口令过期 | `credentials.0.expiresAt`（RFC3339）**写得进去也回读得到，但上游根本不强制**：实测把它设成两天前，邮箱仍能用 Basic 登录（200）。所以后台**显式拒绝** `expireDays>0` —— 接住这个值等于给管理员一个假的安全边界。要失效只有重置口令或停用邮箱两条路（都实测有效） |
 | 域容量 | 同样设不了：`x:Domain` 的 `quota`/`quotas`/`diskQuota` 一律 `Invalid property`（账号级三条路也全堵，见上）。容量控制这一版只能靠外部磁盘配额 |
-| DNS 记录权威来源 | `x:Domain/get` 的条目带 `dnsZoneFile`：里面是**可直接粘贴的完整记录**（两个 `v1-{algorithm}-{date}._domainkey` 的 DKIM TXT、SPF、MX、DMARC 等）。这就是「selector 到底填什么」的答案，不用猜也不用去 WebAdmin 翻 |
+| DNS 记录权威来源 | `x:Domain/get` 的条目带 `dnsZoneFile`：里面是**可直接粘贴的完整记录**（两个 `v1-{algorithm}-{date}._domainkey` 的 DKIM TXT、SPF、MX、DMARC 等）。这就是「selector 到底填什么」的答案，不用猜也不用去 WebAdmin 翻——域名体检已经直接读它（见下一行 DKIM） |
 | 发信身份 | `Identity/get` 会把主地址与**每个别名**各返回成一个 Identity（实测 m1 + aliasc 两条）。所以撰写框有 1 个以上身份时给出下拉选择，「以别名发信」是可用的；From 头随所选身份一起变，不会出现「身份是 A、显示是 B」。属性名是 `textSignature`（写成 `signature` 拿不到值） |
-| DKIM | 建域时 Stalwart **自动生成** DKIM 密钥，selector 模板 `v{version}-{algorithm}-{date-%Y%m%d}`，日志里可见 `dkim.signature-created`。**但体检页拿不到它**：`dnscheck` 是按「邮箱域名」行里人工填写的 `dkim_selector` 去查 TXT 记录的，上游不会把生成的 selector 传回来。所以换密钥后要人工把新 selector 抄进行里，否则体检一直报缺 DKIM |
+| DKIM | 建域时 Stalwart **自动生成** DKIM 密钥，selector 模板 `v{version}-{algorithm}-{date-%Y%m%d}`，日志里可见 `dkim.signature-created`。体检页不再要求人工抄这个值：`dkim_selector` **留空时**会用 `x:Domain/get` 的 `dnsZoneFile` 现解析（两个 selector 里优先 RSA，与多数检查工具一致），所以换密钥后不需要再改后台字段；**填了就以人工值为准**（管理员可能要查旧选择器），两条都解析不到才退回按 `default` 查 |
 | 管理面隔离 | 普通用户拿不到 `urn:stalwart:jmap` 能力，管理面对数据面不可达 |
 
 运行期可调项走「参数管理」（表 `sys_config`，改完即生效，无需重启）：
@@ -118,7 +118,7 @@ services:
       - ./etc:/opt/stalwart/etc
 ```
 
-起来后在它的 WebAdmin 里：设主机名与端口 → 建域（**DKIM 密钥由 Stalwart 自动生成**，selector 形如 `v{version}-{algorithm}-{date-%Y%m%d}`，日志有 `dkim.signature-created`；把这个 selector 从 Stalwart 侧抄到后台「邮箱域名」行的 `dkim_selector` 字段，体检页只会按它去查，自己猜不出来）→ 建一个测试账号（创建时直接带一把 Password 凭据）→ 记下**管理员邮箱与口令**。社区版**建不出管理员 API key**（`x:ApiKey` create 一律 notFound），所以下面按 Basic 配。然后把下面几个值配好，跑「联调闸门」：
+起来后在它的 WebAdmin 里：设主机名与端口 → 建域（**DKIM 密钥由 Stalwart 自动生成**，selector 形如 `v{version}-{algorithm}-{date-%Y%m%d}`，日志有 `dkim.signature-created`；「邮箱域名」行的 `dkim_selector` **留空即可**，体检会从上游的 `dnsZoneFile` 解析出在用的那个（优先 RSA），要查历史选择器再手工填）→ 建一个测试账号（创建时直接带一把 Password 凭据）→ 记下**管理员邮箱与口令**。社区版**建不出管理员 API key**（`x:ApiKey` create 一律 notFound），所以下面按 Basic 配。然后把下面几个值配好，跑「联调闸门」：
 
 | 变量 | 取值 |
 | --- | --- |

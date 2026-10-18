@@ -240,6 +240,25 @@ func (c *Client) EnsureDomain(ctx context.Context, domain string) (string, error
 		Detail: "域名已提交创建但响应里没有 id（实测 create 会回 created.new.id，走到这里说明上游版本变了）"}
 }
 
+// DomainDNSRecords 返回某个域在邮件服务里登记的可粘贴 DNS 记录（实测就是 x:Domain/get 的 dnsZoneFile，
+// 里面含 DKIM 两个 selector、SPF、MX、DMARC）。域不存在时返回 IsNotFound() 为真的 *Error。
+func (c *Client) DomainDNSRecords(ctx context.Context, domain string) (string, error) {
+	domain = normalizeDomain(domain)
+	if domain == "" {
+		return "", fmt.Errorf("stalwart: 域名为空")
+	}
+	value, err := c.get(ctx, objDomain, map[string]any{"ids": nil})
+	if err != nil {
+		return "", err
+	}
+	for _, e := range collect(value) {
+		if strings.EqualFold(strOf(e.Obj, "name"), domain) {
+			return strOf(e.Obj, "dnsZoneFile"), nil
+		}
+	}
+	return "", &Error{Method: "x:" + objDomain + "/get", Title: "domain not found", Detail: domain}
+}
+
 // findDomain 在 x:Domain/get 的结果里按名称找 id。
 func (c *Client) findDomain(ctx context.Context, domain string) (string, error) {
 	value, err := c.get(ctx, objDomain, map[string]any{"ids": nil})

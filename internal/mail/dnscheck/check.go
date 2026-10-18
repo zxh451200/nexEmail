@@ -173,7 +173,7 @@ func dkimItem(ctx context.Context, r Resolver, to time.Duration, d, selector str
 	host := selector + "._domainkey." + d
 	it := Item{Kind: "DKIM", Host: host, Expect: "TXT：v=DKIM1; k=rsa; p=<公钥>"}
 	if selector == "" {
-		it.Hint = "未配置 dkim_selector，跳过 DKIM 检查：先在「邮箱域名」里填写选择器（Stalwart 默认可用 default）"
+		it.Hint = "拿不到 DKIM 选择器：「邮箱域名」里没填，也没从邮件服务的 DNS 记录里读到，已跳过 DKIM 检查"
 		return it
 	}
 	c, cancel := sub(ctx, to)

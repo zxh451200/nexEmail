@@ -152,7 +152,7 @@ func (e *Error) IsNotFound() bool {
 		strings.Contains(s, "not found") || strings.Contains(s, "unknownmethod") || strings.Contains(s, "no such")
 }
 
-// Call 组装 JMAP 信封并 POST {base}/api。
+// Call 组装 JMAP 信封并 POST {base}/jmap/。
 // 返回原始响应体与 HTTP 状态码；非 2xx 时同时返回解析出的 *Error。
 // 日志只记方法名与状态码，不记 Authorization 头、不记响应体。
 func (c *Client) Call(ctx context.Context, methodCalls any) (body []byte, statusCode int, err error) {

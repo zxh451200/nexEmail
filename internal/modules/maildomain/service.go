@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -15,10 +16,17 @@ import (
 	"nexemail/pkg/idgen"
 )
 
+// ZoneRecords 是可选注入的上游能力：读某个域登记的 DNS 记录（实测来源是 Stalwart x:Domain/get 的
+// dnsZoneFile）。真实实现是 *stalwart.Client；没配管理面时不注入，体检退回「按人工填写的 selector 查」。
+type ZoneRecords interface {
+	DomainDNSRecords(ctx context.Context, domain string) (string, error)
+}
+
 // Service 是 Maildomain 的业务层：只经 gorm 参数化查询，租户隔离由 TenantModel 自动追加。
 type Service struct {
-	db  *gorm.DB
-	log *zap.Logger
+	db   *gorm.DB
+	log  *zap.Logger
+	zone ZoneRecords
 }
 
 func NewService(db *gorm.DB, opts ...Option) *Service {
@@ -41,7 +49,59 @@ func WithLogger(l *zap.Logger) Option {
 	}
 }
 
+// WithZoneRecords 注入上游 DNS 记录来源（实测能拿到权威 DKIM selector）。
+func WithZoneRecords(zr ZoneRecords) Option {
+	return func(s *Service) {
+		s.zone = zr
+	}
+}
+
 func badReq(msg string) error { return response.BadRequest("error.bad_request").WithMsg(msg) }
+
+// zoneSelectorRe 匹配 dnsZoneFile 里形如 `v1-rsa-20261017._domainkey.spike.test. IN TXT (...)` 的行首 selector。
+var zoneSelectorRe = regexp.MustCompile(`(?m)^([A-Za-z0-9][A-Za-z0-9_-]*)\._domainkey\b`)
+
+// dkimSelectorFromZone 从 dnsZoneFile 里挑一个 DKIM selector 用于体检：
+// 优先 RSA（多数检查工具与老客户端默认看 RSA），否则退到第一个（可能是 ed25519）；
+// 一个都没有就返回空串，让调用方按 default 查 —— 绝不自己编一个 selector 出来。
+func dkimSelectorFromZone(zone string) string {
+	var first string
+	for _, m := range zoneSelectorRe.FindAllStringSubmatch(zone, -1) {
+		name := m[1]
+		if first == "" {
+			first = name
+		}
+		if strings.Contains(strings.ToLower(name), "rsa") && !strings.Contains(strings.ToLower(name), "ed25519") {
+			return name
+		}
+	}
+	return first
+}
+
+// resolveSelector 决定这次体检按哪个 selector 查：表单里填了就以人工填写为准（那是管理员的判断），
+// 没填且能问到上游时从 dnsZoneFile 里取真实在用的那个，两边都没有就交给 dnscheck 按 default 查。
+func (s *Service) resolveSelector(ctx context.Context, domain, stored string) string {
+	if sel := strings.TrimSpace(stored); sel != "" {
+		return sel
+	}
+	if s.zone == nil {
+		return ""
+	}
+	zone, err := s.zone.DomainDNSRecords(ctx, domain)
+	if err != nil {
+		s.log.Warn("maildomain: 读不到上游 DNS 记录，DKIM 只能按 default 查",
+			zap.String("domain", domain), zap.Error(err))
+		return ""
+	}
+	sel := dkimSelectorFromZone(zone)
+	if sel == "" {
+		s.log.Warn("maildomain: 上游 DNS 记录里没有 DKIM 记录，按 default 查", zap.String("domain", domain))
+		return ""
+	}
+	s.log.Info("maildomain: 从上游 DNS 记录解析出 DKIM selector",
+		zap.String("domain", domain), zap.String("selector", sel))
+	return sel
+}
 
 func ids64(ids []idgen.ID) []int64 {
 	out := make([]int64, len(ids))
@@ -159,7 +219,7 @@ func (s *Service) Check(ctx context.Context, id idgen.ID) ([]dnscheck.Item, erro
 	if err != nil {
 		return nil, err
 	}
-	items, err := dnscheck.Check(ctx, m.Domain, m.DkimSelector)
+	items, err := dnscheck.Check(ctx, m.Domain, s.resolveSelector(ctx, m.Domain, m.DkimSelector))
 	if err != nil {
 		return nil, badReq("域名无效，无法体检：" + err.Error())
 	}

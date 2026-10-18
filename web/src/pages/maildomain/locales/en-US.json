@@ -34,7 +34,7 @@
     "field": {
       "domain": "Domain",
       "dkimSelector": "DKIM selector",
-      "dkimSelectorHint": "Enter the selector the mail server actually uses, e.g. v1-rsa-20261018. The authoritative source is dnsZoneFile in Stalwart's x:Domain/get response (it contains the paste-ready DKIM/SPF/MX/DMARC records). Left empty, the health check queries 'default'.",
+      "dkimSelectorHint": "Leave empty — the health check reads the selector the mail server is actually using (RSA preferred). Fill it only to check a historical selector.",
       "checkedAt": "Last checked",
       "checkResult": "Check result",
       "remark": "Remark"
