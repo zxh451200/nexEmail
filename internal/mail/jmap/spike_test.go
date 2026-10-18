@@ -77,8 +77,14 @@ func TestSpikeAgainstRealStalwart(t *testing.T) {
 	})
 	if xErr != nil {
 		t.Logf("x:Domain/query 网络失败（可接受）：%v", xErr)
+	} else if strings.Contains(xResp, `"list"`) {
+		// 实测社区版 0.16.26 是拒绝的（普通邮箱拿不到 urn:stalwart:jmap 能力）。
+		// 万一某个版本放开了，唯一的屏障就只剩代理侧 ParseRequest 的 x:/urn:stalwart 拒绝——
+		// 这条必须让人看见，所以是 Errorf 而不是 Logf：升级后重新确认它。
+		t.Errorf("普通邮箱凭据居然能读管理对象：x:Domain/query 返回了列表（%s）；"+
+			"此时请复核 internal/mail/jmap/rewrite.go 的拒绝逻辑是否仍然生效", truncate(xResp))
 	} else {
-		t.Logf("x:Domain/query 上游响应（确认普通邮箱凭据能否读管理对象——若返回域列表说明必须靠代理侧的拒绝逻辑兜住）：%s", truncate(xResp))
+		t.Logf("x:Domain/query 被上游拒绝（符合实测预期）：%s", truncate(xResp))
 	}
 
 	// 4. blob 往返：上传 1MB 再下载，确认 uploadUrl/downloadUrl 模板展开可用。
