@@ -66,7 +66,10 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 | 移动邮件 | **只有 `Email/set` 改 `mailboxIds` 真的能移动**（`mailboxIds` 也是整体替换，`{a:false,b:true}` 的结果就是 `{b:true}`）。`Mailbox/set` 三条路全废：顶层 `updateEmails` 被**完全忽略**（回 ok 且 `oldState==newState`，一封都没动，客户端读到的是「成功」）；`update:{邮箱:{updateEmails:[...]}}` 与 `addEmails` 都回 `notUpdated:{邮箱:{type:"invalidProperties",properties:[…]}}`（失败按**邮箱 id** 键，不是邮件 id） |
 | `ifInState` 冲突 | **方法层** `["error",{type:"stateMismatch"}]`，不是对象级的 `notUpdated`；state 匹配时正常回 set 响应。`Email/set` 与 `Mailbox/set` 都一样 |
 | 部分成功 | 一次 set 里 create/update/destroy 各自记账：`created.good` + `updated.x` + `notCreated.bad` + `notDestroyed.zzz` 可以同时出现，方法层照旧 ok。`notDestroyed` 是 `{id:{type:"notFound"}}` 对象，不是 id 数组；**乱写的 id 会被服务器改写后回传**（`zzzzzznotexist`→`jzzzznotexist`），所以判定只能按「目标 id 有没有出现在成功键里」，不要拿失败键名去对号 |
-| 创建引用 | `created` 的值是 `{id,threadId,blobId,size}` 对象；`EmailSubmission/set.create.emailId:"#别名"` 可用；但 `Email/set.update` 里用 `#别名` 当键 **不支持**（`notUpdated:{"#n1":{type:"notFound"}}`） |
+| 创建引用 | `created` 的值是 `{id,threadId,blobId,size}` 对象；`EmailSubmission/set.create.emailId:"#别名"` 可用；但 `Email/set.update` 里用 `#别名` 当键 **不支持**（`notUpdated:{"#n1":{type:"notFound"}}`）。别名只在**同一请求**内有效，跨请求引用必然 notFound——发信要「建草稿+投递」就得一批两发 |
+| `subject` 改不了 | `Email/set.update` 里带 `subject` 会被判 `invalidProperties`：正文/主题不是这条服务器的可改属性。夹具与任何「编辑草稿主题」的设想都不要走 update，只能重建对象 |
+| `Mailbox/set.create` 的父级 | 带 `parentId:<账号id>` 或 `parentAccountId` 都被拒；**只给 `name` 可以建**（落在顶层）。所以「建子文件夹」这条路目前是断的，界面上没有入口也就不算隐藏 bug |
+| 参数被拒的通道会换形状 | 同一个坏参数（`position:"0"`）**在一条多方法的请求里**回 HTTP 400 `notRequest`（拿不到 `expected i32` 那句文案），**单独发**才是方法级 `invalidArguments`。所以闸不能只认一种通道：真机 spike 里 A1 两种都算「被拒」，但走 400 时明确 Logf 说明文案没判到 |
 | 级联参数 | 引用不存在的对象时**静默忽略**（`onStateChangeDestroyEmail:["坏id"]` 照旧回 `updated` 成功），所以 mock 演成「级联总是成功」是对的。`EmailSubmission/set` 的 `identityId` 无效时失败落在 `notCreated` 里按别名键 |
 | 草稿的 `$draft` 标记 | **把邮件放进 Drafts 邮箱不会让服务器加上 `$draft`**：不带 keywords 建进 `role:drafts` 的邮件，`Email/get` 读回 `keywords:{}`。也就是说草稿身份只由 `mailboxIds` 决定，客户端不写就没人写 |
 | 列表摘要 `preview` | **服务器不返回它**：`Email/get` 的 `properties` 里带 `preview`（以及任何非规范名）按规范被静默忽略，实测响应里根本没有这个键。所以列表页的摘要列在真机上是空的——`mail.mock.ts` 里那行 `out.preview = …` 是 mock 自己造的，别当成服务器行为。要真做摘要只能改取法（`fetchBodyValues:true` + 小 `maxBodyValueBytes` 取正文前缀再截断），但那条**在这台实例上验不了**（见下） |
@@ -74,7 +77,7 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 | 删除关键字怎么发 | 被取消的关键字要**显式发 `false`**，不要靠省略键。省略在实测的替换语义下确实是删掉，但在 RFC 8621 描述的合并语义下含义正好相反（= 保持原样）——靠省略就等于把正确性押在「厂商不走规范」上，上游哪天回归规范，取消标星/取消已读会静默失效而单测一条都不红。`applyKeywords` 现在两种语义下都正确。 |
 | 上游错误详情会回显请求体 | 参数解析失败时上游直接回 HTTP 400 `urn:ietf:params:jmap:error:notRequest`，`detail` 里**原样带上整个请求 JSON**。凭据不在体里（Basic 头由代理注入），而且代理 `forward` 是原样流式转发、不把响应体写进日志（`internal/mail/jmap/handlers.go`），所以这份回显只回到发起者自己手里——但排查时**别把这类响应体贴进工单或日志**，里面是完整的草稿正文 |
 
-**还没验到的**（别再当成已知）：这台实例卡在 bootstrap 模式（`x:Domain/*` 一律 `forbidden: server is in bootstrap mode`），只有一个没有邮件地址的 admin 账号，因此 `Identity/set` 建不出身份（`E-mail address not configured for this account`），**发信后的级联**（`onSuccessUpdateEmail` 把草稿挪出 Drafts）没能在真机上跑通；同时它的搜索索引是坏的（任何 `Email/query` 都回 `serverUnavailable`，日志 `Account ID must be specified before other filters`），所以「`hasKeyword/notKeyword` 的值到底按 `\Seen` 还是 `$seen` 匹配」也只有推断（写侧两种名字落同一个键）没有实测。这两条要在一台**完成初始化、有真实邮箱账号**的 Stalwart 上补。
+**还没验到的**（别再当成已知）：这台实例卡在 bootstrap 模式（`x:Domain/*` 一律 `forbidden: server is in bootstrap mode`），只有一个没有邮件地址的 admin 账号，因此 `Identity/set` 建不出身份（`E-mail address not configured for this account`），**发信后的级联**（`onSuccessUpdateEmail` 把草稿挪出 Drafts）没能在真机上跑通；同时它的搜索索引是坏的（任何 `Email/query` 都回 `serverUnavailable`，日志 `Account ID must be specified before other filters`），所以「`hasKeyword/notKeyword` 的值到底按 `\Seen` 还是 `$seen` 匹配」也只有推断（写侧两种名字落同一个键）没有实测。这两条要在一台**完成初始化、有真实邮箱账号**的 Stalwart 上补。它们现在已经是真机 spike 里**显式 SKIP 的子测试**（`internal/mail/jmap/spike_test.go` 的 A9 正文读回、A10 发信链路；A0 会先探测这台机器的索引与身份是否可用，SKIP 文案里写死「跳过 ≠ 通过」并带上本机判定值）。到正常机器上跑一次 `NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CRED=<地址:口令> go test ./internal/mail/jmap/ -run TestSpike -v` 就会给判定——注意 `NEXADMIN_MAIL_URL` 是**不含 `/jmap/` 的 base**（测试自己拼 `SessionPath`，多写一段会得到 404）。A1–A8 已经在 0.16.26 上判定通过，覆盖 position/calculateTotal 类型、筛选条件名白名单、关键字整表不变式、`Email/set.mailboxIds` 移动、方法层 `stateMismatch`、一次 set 四类键并存、`created` 对象/`updated` null、级联静默忽略。
 
 运行期可调项走「参数管理」（表 `sys_config`，改完即生效，无需重启）：
 
@@ -108,7 +111,7 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 - `/#/mail/check` 打的是 `/maildomains` 与 `/maildomains/:id/check` → `maildomain:list`；「开始体检」按钮另用 `Can perm="maildomain:edit"` 包裹，只有 list 的人能看上次结果、不能重跑（重跑会打外部 DNS 并落库）。
 - 收件人补全走 `GET /mail/recipients`（`mail:use`），**不走后台 `GET /users`**：后者要 `user:list`，而「能把邮件发给同事」不该以「能翻后台用户表」为前提。它只回 `{email, displayName}`，且只列本租户已启用、已开通的邮箱；搜索词里的 `%`、`_` 与 `\` 会被丢掉（否则输入一个 `%` 等于导出全租户地址，而 MySQL 还会把 `\` 当 LIKE 的转义符）。
 
-菜单种子按 code 幂等、**已存在的行不改**（`core/seed` 的约定，后台改过的配置不能被启动时覆盖）。所以如果某个库是在这版权限口径之前种过菜单的，`/mail` 那行的 perm 还停在 `mail:view`：菜单看得见、点进去空白（数据面要 `mail:use`）。这属于数据，去后台「菜单管理」把权限码改掉即可，别改 `seed.go` 去硬覆盖。
+菜单种子按 code 幂等、**已存在的行不改**（`core/seed` 的约定，后台改过的配置不能被启动时覆盖）。所以如果某个库是在这版权限口径之前种过菜单的，`/mail` 那行的 perm 还停在 `mail:view`：菜单看得见、点进去列表是空的（数据面要 `mail:use`）。这属于数据，去后台「菜单管理」把权限码改掉即可，别改 `seed.go` 去硬覆盖。界面这边已经不再帮着瞒：`GET /mail/accounts` 只要 `mail:view` 就能过，所以人确实进得来，随后 `Mailbox/get`/`Email/query` 全 403——现在这种情形明说「没有使用网页邮箱的权限或还没绑定邮箱，请联系管理员…然后点刷新」（`keywords.ts` 的 `dataPlaneFailureText`），不会再显示成「这里空空如也」让人以为邮箱是空的。注意要同时判 `mailboxesQ` 与 `queryQ` 两条查询的错误：403 先打在 `Mailbox/get` 上，那时还没选到邮箱、`Email/query` 根本没启用，只看后者等于没改。
 
 **三条页面各是顶层菜单行**（`/mail`→`mail:use`、`/mail/setup`→`mail:view`、`/mail/check`→`maildomain:list`），别挂回 `/mail` 下面：前端 `buildMenuFromServer` 只渲染 dir→leaf 两层，而 `/mail` 这行是 `type=menu`，挂在它下面的子页**连超管侧边栏都不出现**（真机验过：只有 `maildomain:list` 的角色因此彻底没有体检入口，页面只能直链进）。空库跑完向导后查 `sys_menu`，这三行 `parent_id` 应当都是 0。
 
