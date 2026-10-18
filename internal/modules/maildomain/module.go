@@ -51,8 +51,16 @@ func (module) Register(r *gin.RouterGroup, d *core.Deps) {
 	switch {
 	case cfgErr != nil:
 		d.Log.Warn("maildomain: 读取邮箱配置失败，DKIM selector 只能按人工填写查", zap.Error(cfgErr))
-	case cfg.Ready():
-		opts = append(opts, WithZoneRecords(stalwart.New(cfg)))
+	case cfg == nil:
+		// 没读到配置：出口 IP 与上游记录都拿不到，体检照常跑其余项。
+	default:
+		// 出口 IP 与「管理面是否配齐」无关：只要部署给了，PTR 这项就该真去反查。
+		if ip := cfg.ServerIP; ip != "" {
+			opts = append(opts, WithServerIP(ip))
+		}
+		if cfg.Ready() {
+			opts = append(opts, WithZoneRecords(stalwart.New(cfg)))
+		}
 	}
 	h := NewHandler(NewService(d.DB, opts...))
 

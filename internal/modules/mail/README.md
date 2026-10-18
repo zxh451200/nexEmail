@@ -25,6 +25,7 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 | `NEXADMIN_MAIL_ADMIN_USER` | 社区版走这条 | 管理面 Basic 用户名（管理员邮箱，如 `admin@corp.example`） |
 | `NEXADMIN_MAIL_ADMIN_PASSWORD` | 社区版走这条 | 管理面 Basic 口令。**实测唯一可用的管理面凭据**：`x:ApiKey` 对象存在但 create 一律 notFound，自助创建 API key 这条路做不到，所以社区版只能用「管理员邮箱 + 口令」 |
 | `NEXADMIN_MAIL_ADMIN_KEY` | 可选 | 管理面 API key（Bearer）。留着是给企业版或上游能创建 key 的场景；**只用于域/账号的开通**，绝不进入 webmail 请求路径，不会被任何接口返回，也不会写进日志 |
+| `NEXADMIN_MAIL_SERVER_IP` | 可选 | 发信出口 IP，**只给「域名体检」的 PTR 项用**（反查要按 IP 拼 in-addr.arpa）。留空时 PTR 那一项明确报「未提供出口 IP，已跳过」，其余六项照查；它不参与 `Ready()` 判定，也不是凭据（可以出现在配置回显里）。放部署级而不是域表字段：出口 IP 属于这台站点，不属于某个域名 |
 
 `NEXADMIN_MAIL_URL` 缺、或（`ADMIN_KEY` 与 `ADMIN_USER`+`ADMIN_PASSWORD`）两组管理凭据都没配时，邮箱能力整体报未配置。三种管理凭据都只出现在管理面请求头里：不返回给前端、不进日志（`internal/mail/stalwart` 的日志只记方法名与状态码）。
 

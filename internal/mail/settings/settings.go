@@ -28,8 +28,12 @@ const (
 	EnvAdminKey = "NEXADMIN_MAIL_ADMIN_KEY" // 管理面 Bearer token（API key）
 	// 社区版 Stalwart 0.16.26 实测：x:ApiKey / x:AppPassword 的 create 一律 notFound，
 	// 拿不到 API key 时可以用「管理员账号 + 口令」走 Basic（下面两项），实测管理面接受它。
-	EnvAdminUser         = "NEXADMIN_MAIL_ADMIN_USER"     // 管理面 Basic 用户名（如 admin@corp.example）
-	EnvAdminPassword     = "NEXADMIN_MAIL_ADMIN_PASSWORD" // 管理面 Basic 口令
+	EnvAdminUser     = "NEXADMIN_MAIL_ADMIN_USER"     // 管理面 Basic 用户名（如 admin@corp.example）
+	EnvAdminPassword = "NEXADMIN_MAIL_ADMIN_PASSWORD" // 管理面 Basic 口令
+	// EnvServerIP 是发信出口 IP，只给「域名体检」的 PTR 项用（反解要按 IP 查 in-addr）。
+	// 留空不是错误：PTR 项会明确报「未提供出口 IP 所以跳过」，其余六项照查。
+	// 为什么放部署级而不是域表里一个字段：出口 IP 属于这台站点，不属于某个域名。
+	EnvServerIP          = "NEXADMIN_MAIL_SERVER_IP"
 	KeyMaxAttachmentMB   = "mail.max_attachment_mb"
 	KeyBlockedExtensions = "mail.blocked_extensions"
 	KeyRequestTimeoutSec = "mail.request_timeout_sec"
@@ -63,6 +67,8 @@ type Config struct {
 	BlockedExtensions []string `json:"blockedExtensions"`
 	// RequestTimeoutSec 是调用 Stalwart 的单次请求超时。
 	RequestTimeoutSec int `json:"requestTimeoutSec"`
+	// ServerIP 是发信出口 IP，只用于域名体检的 PTR 项；不是凭据，可以出现在 JSON 里。
+	ServerIP string `json:"serverIp"`
 }
 
 // AdminKey 返回管理用 API key。调用方仅限于开通流程（internal/mail/stalwart）；
@@ -228,6 +234,7 @@ func Load(db *gorm.DB) (*Config, error) {
 	cfg.adminUser = strings.TrimSpace(os.Getenv(EnvAdminUser))
 	cfg.adminPass = strings.TrimSpace(os.Getenv(EnvAdminPassword))
 	cfg.URL = strings.TrimRight(strings.TrimSpace(os.Getenv(EnvURL)), "/")
+	cfg.ServerIP = strings.TrimSpace(os.Getenv(EnvServerIP))
 	if db == nil {
 		return cfg, nil
 	}

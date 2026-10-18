@@ -2,6 +2,7 @@ package settings
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -80,6 +81,36 @@ func TestSplitExtsOverridesDefaults(t *testing.T) {
 	}
 	if c.IsBlockedExt("script.vbs") {
 		t.Fatal("覆盖后 vbs 不该再命中")
+	}
+}
+
+// 发信出口 IP 只服务体检的 PTR 项：要能从环境变量读进来、去掉空白，
+// 但**不能**变成「邮箱能力就绪」的条件——否则没配 PTR 的站点会整块被判不可用。
+func TestLoadReadsEgressIPWithoutGatingReady(t *testing.T) {
+	t.Setenv(EnvURL, "https://mail.corp.example/")
+	t.Setenv(EnvAdminUser, "admin@corp.example")
+	t.Setenv(EnvAdminPassword, "test-admin-pass")
+	t.Setenv(EnvServerIP, " 203.0.113.7 ")
+
+	cfg, _ := Load(nil)
+	if cfg.ServerIP != "203.0.113.7" {
+		t.Errorf("ServerIP = %q, 期望去掉空白后的 203.0.113.7", cfg.ServerIP)
+	}
+	if !cfg.Ready() {
+		t.Error("配了 URL 与 Basic 凭据就该就绪")
+	}
+	// 出口 IP 不参与 Ready 判定
+	t.Setenv(EnvServerIP, "")
+	bare, _ := Load(nil)
+	if bare.ServerIP != "" {
+		t.Errorf("未配置时 ServerIP 应为空串，实际 %q", bare.ServerIP)
+	}
+	if !bare.Ready() {
+		t.Error("Ready 不该依赖出口 IP（PTR 只是体检的一项，缺它不影响邮箱可用）")
+	}
+	// 顺手确认打码没被这次改动带偏：IP 不是凭据可以显示，口令不行
+	if s := cfg.String(); strings.Contains(s, "test-admin-pass") {
+		t.Errorf("String() 泄漏管理口令: %s", s)
 	}
 }
 

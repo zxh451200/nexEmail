@@ -27,10 +27,19 @@ type Service struct {
 	db   *gorm.DB
 	log  *zap.Logger
 	zone ZoneRecords
+	// serverIP 是发信出口 IP（部署级配置），只喂给体检的 PTR 项；空则该单项按提示跳过。
+	serverIP string
+	// check 是体检的执行入口，默认 dnscheck.CheckOpt（真解析器）。
+	// 留成注入点是因为「服务到底把哪个 selector、哪个出口 IP 交给了体检」
+	// 只有换掉解析器才能在不联网的情况下断言。
+	check checkFunc
 }
 
+// checkFunc 与 dnscheck.CheckOpt 同签名。
+type checkFunc func(ctx context.Context, domain, dkimSelector string, opt dnscheck.Options) ([]dnscheck.Item, error)
+
 func NewService(db *gorm.DB, opts ...Option) *Service {
-	s := &Service{db: db, log: zap.NewNop()}
+	s := &Service{db: db, log: zap.NewNop(), check: dnscheck.CheckOpt}
 	for _, o := range opts {
 		o(s)
 	}
@@ -53,6 +62,24 @@ func WithLogger(l *zap.Logger) Option {
 func WithZoneRecords(zr ZoneRecords) Option {
 	return func(s *Service) {
 		s.zone = zr
+	}
+}
+
+// WithServerIP 注入发信出口 IP，让体检的 PTR 项真的去反查。
+// 不注入时 PTR 会明确回报「未提供出口 IP，已跳过」——绝不猜一个 IP 去查，
+// 那样给出的通过/缺失都是假信号，比缺这一项更糟。
+func WithServerIP(ip string) Option {
+	return func(s *Service) {
+		s.serverIP = strings.TrimSpace(ip)
+	}
+}
+
+// WithChecker 替换体检执行入口（仅测试注入；nil 保持默认）。
+func WithChecker(fn checkFunc) Option {
+	return func(s *Service) {
+		if fn != nil {
+			s.check = fn
+		}
 	}
 }
 
@@ -219,7 +246,8 @@ func (s *Service) Check(ctx context.Context, id idgen.ID) ([]dnscheck.Item, erro
 	if err != nil {
 		return nil, err
 	}
-	items, err := dnscheck.Check(ctx, m.Domain, s.resolveSelector(ctx, m.Domain, m.DkimSelector))
+	items, err := s.check(ctx, m.Domain, s.resolveSelector(ctx, m.Domain, m.DkimSelector),
+		dnscheck.Options{ServerIP: s.serverIP})
 	if err != nil {
 		return nil, badReq("域名无效，无法体检：" + err.Error())
 	}
