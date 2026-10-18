@@ -310,8 +310,10 @@ let emails: MockEmail[] = [
   }),
 ]
 
+// 实测 Stalwart 0.16.26：休假回复是**单对象**，id 固定是 `singleton`（不是 'vacation'），
+// 字段只有 isEnabled/fromDate/toDate/subject/textBody/htmlBody（没有 fromName，也没有 days）。
 let vacation: VacationResponse = {
-  id: 'vacation',
+  id: 'singleton',
   isEnabled: false,
   fromDate: null,
   toDate: null,
@@ -472,8 +474,8 @@ function dispatch(method: string, args: Record<string, unknown>): Record<string,
       const created: Record<string, unknown> = {}
       if (create) {
         for (const [cid, body] of Object.entries(create)) {
-          vacation = { ...vacation, ...body, id: 'vacation' }
-          created[cid] = { id: 'vacation' }
+          vacation = { ...vacation, ...body, id: 'singleton' }
+          created[cid] = { id: 'singleton' }
         }
       }
       const updated: Record<string, unknown> = {}
@@ -481,10 +483,12 @@ function dispatch(method: string, args: Record<string, unknown>): Record<string,
         for (const [id, body] of Object.entries(update)) {
           if (id !== vacation.id) continue
           vacation = { ...vacation, ...body }
-          updated[id] = true
+          // 实测成功形态：`updated:{singleton:null}`——值是 null 而不是对象。
+          // mock 若这里给 true，前端「按键判定」的写法在开发态就练不到（真机上一片成功会被读成失败）。
+          updated[id] = null
         }
       }
-      return { accountId, oldState: mailboxesState, newState: nextState(), created, updated, destroyed: [], notCreated: {}, notDestroyed: [] }
+      return { accountId, oldState: mailboxesState, newState: nextState(), created, updated, destroyed: [], notCreated: {}, notUpdated: {}, notDestroyed: [] }
     }
     case 'EmailSubmission/get': {
       return { accountId, state: emailState, list: [], notFound: [] }

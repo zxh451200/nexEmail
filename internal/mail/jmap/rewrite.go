@@ -119,32 +119,32 @@ func RewriteForBrowser(doc map[string]any) map[string]any {
 	for _, drop := range []string{"eventSourceUrl", "webSocketUrl", "authenticationUrl", "refreshUrl"} {
 		delete(out, drop)
 	}
-	// 私有能力名不下发：数据面本来就拒绝带 urn:stalwart: 的请求（见 ParseRequest），
-	// 留在 session 里只是告诉浏览器「这儿有个管理面」，除了招试探没有别的用处。
-	// 这里换一个新 map，绝不原地改缓存里的上游文档。
-	if caps, ok := out["capabilities"].(map[string]any); ok {
-		kept := make(map[string]any, len(caps))
-		for name, v := range caps {
-			if strings.HasPrefix(strings.ToLower(name), "urn:stalwart:") {
-				continue
-			}
-			kept[name] = v
-		}
-		out["capabilities"] = kept
-	}
+	// 私有能力名一律不下发（见 scrubAbsoluteURLs：顶层 capabilities 与每个账号的
+	// accountCapabilities 里都有，实测账号那层带 urn:stalwart:jmap）。
+	// 这里先浅拷贝一层，绝不原地改缓存里的上游文档。
 	for k, v := range out {
 		out[k] = scrubAbsoluteURLs(v)
 	}
 	return out
 }
 
-// scrubAbsoluteURLs 递归地把文档里的绝对 http(s) 地址换成同源相对路径（保留 path 与 query）。
-// 解析不出路径的地址一律丢掉（返回空串），宁可让调用点显式失败，也不把上游主机名交给浏览器。
+// privateCapPrefix 是 Stalwart 的私有命名空间前缀，出现在任何一层都要摘掉。
+const privateCapPrefix = "urn:stalwart:"
+
+// scrubAbsoluteURLs 递归做两件事：
+//   - 绝对 http(s) 地址换成同源相对路径（保留 path+query）。实测 capabilities 与 publicUrls
+//     里藏着带上游主机名的 URL，而浏览器只应该跟我们说话；
+//   - 丢掉任何一层里以 urn:stalwart: 开头的键（实测账号级 accountCapabilities 也带它）。
+//
+// 解析不出路径的地址一律丢成空串：宁可让调用点显式失败，也不把上游主机名交给浏览器。
 func scrubAbsoluteURLs(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for k, e := range t {
+			if strings.HasPrefix(strings.ToLower(k), privateCapPrefix) {
+				continue
+			}
 			out[k] = scrubAbsoluteURLs(e)
 		}
 		return out

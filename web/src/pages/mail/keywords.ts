@@ -61,3 +61,32 @@ export function exceedsAttachmentLimit(sizeBytes: number, limitBytes: number | u
   if (!limitBytes || limitBytes <= 0) return false
   return sizeBytes > limitBytes
 }
+
+/** JMAP set 方法响应里与本判定相关的部分（不依赖整个 SetResponse，方便单测）。 */
+export interface SetLike {
+  created?: Record<string, unknown> | null
+  updated?: Record<string, unknown> | null
+  notCreated?: Record<string, unknown> | null
+  notUpdated?: Record<string, unknown> | null
+}
+
+/**
+ * 判定 VacationResponse/set 到底有没有写进去。
+ *
+ * 两条实测出来的形状，都得照办：
+ *  1. 方法 ok **不等于**对象写成功：失败放在 `notUpdated`/`notCreated` 里，方法响应照样是 ok；
+ *  2. 成功时 Stalwart 回的是 `updated:{singleton:null}`——值是 null，不是对象。
+ *     所以判据必须是「键在不在」，写成 `if (res.updated?.[id])` 会把每一次成功都读成失败。
+ */
+export function vacationSetOutcome(res: SetLike, existingId?: string | null): { ok: boolean; id?: string } {
+  if (existingId) {
+    if (res.notUpdated && Object.keys(res.notUpdated).length > 0) return { ok: false }
+    if (res.updated && Object.prototype.hasOwnProperty.call(res.updated, existingId)) return { ok: true, id: existingId }
+    return { ok: false }
+  }
+  if (res.notCreated && Object.keys(res.notCreated).length > 0) return { ok: false }
+  if (!res.created || !Object.prototype.hasOwnProperty.call(res.created, 'vacation')) return { ok: false }
+  const v = res.created.vacation
+  const id = typeof v === 'string' ? v : (v as { id?: string } | null | undefined)?.id
+  return { ok: true, id: id ?? 'singleton' }
+}

@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { exceedsAttachmentLimit, firstUsableAccount, isFlagged, isUnread, keywordsLabel, sessionHasCapability } from './keywords.ts'
+import { exceedsAttachmentLimit, firstUsableAccount, isFlagged, isUnread, keywordsLabel, sessionHasCapability, vacationSetOutcome } from './keywords.ts'
 
 const idt = (k: string) => k
 
@@ -63,4 +63,19 @@ test('附件只在知道上限时本地拦，不知道就交给代理拒', () =>
   // 老后端没下发上限：不许自己编一个数字把人拦下
   assert.equal(exceedsAttachmentLimit(500 * MB, undefined), false)
   assert.equal(exceedsAttachmentLimit(500 * MB, 0), false)
+})
+
+test('休假回复写入的成败按实测形状判：updated 的键在不在，不是值真不真', () => {
+  // 实测成功形态（Stalwart 0.16.26）：updated:{singleton:null}
+  assert.deepEqual(vacationSetOutcome({ updated: { singleton: null } }, 'singleton'), { ok: true, id: 'singleton' })
+  // 真值判断会把这条成功读成失败，所以这里必须仍然 ok
+  assert.equal(vacationSetOutcome({ updated: { singleton: null } }, 'singleton').ok, true)
+  // 对象级失败：方法 ok，原因在 notUpdated 里 —— 必须判失败
+  assert.equal(vacationSetOutcome({ updated: {}, notUpdated: { singleton: { type: 'invalidProperties' } } }, 'singleton').ok, false)
+  // 什么都没回（只回 newState）同样算失败：不许把「没报错」当成「写进去了」
+  assert.equal(vacationSetOutcome({}, 'singleton').ok, false)
+  // 首轮没有既有 id：走 create，created 的键是调用点给的别名 'vacation'，值里才带真 id
+  assert.deepEqual(vacationSetOutcome({ created: { vacation: { id: 'singleton' } } }, null), { ok: true, id: 'singleton' })
+  assert.equal(vacationSetOutcome({ created: {}, notCreated: { vacation: { type: 'serverNotConfigured' } } }, null).ok, false)
+  assert.equal(vacationSetOutcome({ created: {} }, null).ok, false)
 })

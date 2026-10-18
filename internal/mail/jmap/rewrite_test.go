@@ -131,7 +131,18 @@ func TestRewriteForBrowserLeavesNoUpstreamHost(t *testing.T) {
 			"urn:stalwart:jmap": map[string]any{"management": true},
 		},
 		"publicUrls": []any{"https://mail.local.test/public/a", "already-relative"},
-		"username":   "u@x.test",
+		// 实测：账号级 accountCapabilities 也带 urn:stalwart:jmap，光洗顶层 capabilities 漏一半
+		"accounts": map[string]any{
+			"c": map[string]any{
+				"id": "c", "name": "u@x.test",
+				"accountCapabilities": map[string]any{
+					"urn:ietf:params:jmap:mail":  map[string]any{},
+					"urn:stalwart:jmap":          map[string]any{"management": true},
+					"urn:ietf:params:jmap:quota": map[string]any{"maxStorage": 1},
+				},
+			},
+		},
+		"username": "u@x.test",
 	}
 	out := RewriteForBrowser(doc)
 
@@ -158,6 +169,18 @@ func TestRewriteForBrowserLeavesNoUpstreamHost(t *testing.T) {
 	}
 	if _, ok := caps["urn:stalwart:jmap"]; ok {
 		t.Error("urn:stalwart: 能力没被摘掉")
+	}
+	// 账号级也要摘（实测就是这一层带着它），但标准能力一条都不许误删
+	acct, ok := out["accounts"].(map[string]any)["c"].(map[string]any)
+	if !ok {
+		t.Fatalf("accounts 结构被洗坏了: %T", out["accounts"])
+	}
+	ac, _ := acct["accountCapabilities"].(map[string]any)
+	if _, bad := ac["urn:stalwart:jmap"]; bad {
+		t.Error("账号级 urn:stalwart:jmap 没被摘掉")
+	}
+	if _, good := ac["urn:ietf:params:jmap:mail"]; !good {
+		t.Error("账号级标准能力被误删")
 	}
 	// 绝不能就地改写缓存里的那份上游文档
 	src, _ := json.Marshal(doc)

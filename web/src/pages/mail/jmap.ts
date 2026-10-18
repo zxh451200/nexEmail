@@ -16,7 +16,7 @@
  */
 import type { Methods, Requests } from 'jmap-jam'
 import { ApiError, http } from '@/framework/request/http'
-import { setBlobTemplates } from './api'
+import { setBlobTemplates, vacationSetOutcome } from './api'
 import type {
   CallResult,
   Email,
@@ -498,11 +498,10 @@ export async function setVacationResponse(
   const res = existingId
     ? await callOne<SetResponseLike>(accountId, 'VacationResponse/set', { update: { [existingId]: value } })
     : await callOne<SetResponseLike>(accountId, 'VacationResponse/set', { create: { vacation: value } })
-  if (existingId && res.updated?.[existingId]) return { id: existingId, ...value }
-  const created = readCreatedId(res.created?.vacation)
-  if (created) return { id: created, ...value }
-  // 代理若只回 newState 不回 created（部分实现如此），按原 id 视为成功
-  return existingId ? { id: existingId, ...value } : null
+  // 成功与否由 vacationSetOutcome 判：实测成功回 `updated:{singleton:null}`（值是 null），
+  // 失败则方法照样 ok、原因在 notUpdated 里。真值判断会把成功读成失败，宽松判断会把失败读成成功。
+  const outcome = vacationSetOutcome(res, existingId)
+  return outcome.ok ? { id: outcome.id ?? existingId ?? 'singleton', ...value } : null
 }
 
 /* ---------------------------------- 轮询增量 ---------------------------------- */

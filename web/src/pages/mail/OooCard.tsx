@@ -81,7 +81,14 @@ export default function OooCard({ accountId, className }: OooCardProps) {
         subject: form.subject,
         textBody: form.textBody,
       }, existingId)
-      if (next) setExistingId(next.id)
+      // 写没写进去要看 set 的响应（notUpdated / 缺 updated 键都算失败）。
+      // 以前是无条件 `toast.success`，等于方法调用没炸就说「已保存」——
+      // 而 JMAP 里对象级失败是放在 notUpdated 里的，方法本身照样 ok。
+      if (!next) {
+        toast.error(t('mail.ooo.saveFailed'))
+        return
+      }
+      setExistingId(next.id)
       toast.success(t('mail.ooo.saved'))
     } catch {
       toast.error(t('mail.ooo.saveFailed'))
