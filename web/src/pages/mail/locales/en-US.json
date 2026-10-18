@@ -105,7 +105,6 @@
       "removeRecipient": "Remove recipient",
       "addAttachment": "Attach",
       "removeAttachment": "Remove attachment",
-      "attachmentFailed": "Attachment upload failed; you can retry",
       "quoteAttached": "Original message quoted below",
       "removeQuote": "Remove quote",
       "unknownSender": "Sender",

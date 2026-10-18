@@ -189,23 +189,35 @@ func (h *Handler) Upload(c *gin.Context) {
 	}
 	mime := c.Query("type")
 	if mime == "" {
-		response.Fail(c, response.BadRequest("error.bad_request"))
+		// 与「文件类型被禁」「体积超限」区分开：这三条以前都回 error.bad_request，
+		// 用户看到同一句话，既不知道该改文件名还是该压缩附件。
+		response.Fail(c, response.BadRequest("error.attachment_type"))
 		return
 	}
 	name := c.Query("name")
 	if h.px.opts.Blocked != nil && h.px.opts.Blocked(name) {
 		h.log.Info("mail: blocked attachment", zap.String("name", name), zap.String("type", mime))
-		response.Fail(c, response.BadRequest("error.bad_request"))
+		response.Fail(c, response.BadRequest("error.attachment_blocked"))
 		return
 	}
 	// 必须有可信的 ContentLength：分块传输时长度未知，LimitReader 只会把包截短而不报错，
 	// 等于静默上传半截附件。宁可拒掉，让前端明确失败。
-	if c.Request.ContentLength <= 0 || c.Request.ContentLength > h.px.opts.MaxBlob {
+	if c.Request.ContentLength < 0 {
+		h.log.Info("mail: attachment length unknown", zap.Int64("contentLength", c.Request.ContentLength),
+			zap.String("name", name))
+		response.Fail(c, response.BadRequest("error.attachment_unknown_size"))
+		return
+	}
+	if c.Request.ContentLength == 0 {
+		response.Fail(c, response.BadRequest("error.attachment_empty"))
+		return
+	}
+	if c.Request.ContentLength > h.px.opts.MaxBlob {
 		h.log.Info("mail: attachment size refused",
 			zap.Int64("contentLength", c.Request.ContentLength),
 			zap.Int64("maxBlob", h.px.opts.MaxBlob),
 			zap.String("name", name))
-		response.Fail(c, response.BadRequest("error.bad_request"))
+		response.Fail(c, response.BadRequest("error.attachment_too_large"))
 		return
 	}
 	h.log.Info("mail: attachment upload",

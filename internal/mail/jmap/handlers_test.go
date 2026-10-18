@@ -345,6 +345,52 @@ func TestUploadRefusesUnknownLength(t *testing.T) {
 	}
 }
 
+// 五种拒因必须给五种说法。以前它们共用 error.bad_request 一句话，
+// 用户分不清「该改文件名」「该压缩」「该重选文件」，而这三件事的补救完全不同。
+func TestUploadRefusalsHaveDistinctReasons(t *testing.T) {
+	type probe struct {
+		label      string
+		target     string
+		body       string
+		unknownLen bool
+	}
+	cases := []probe{
+		{"缺文件类型", "/mail/blob/A1?name=a.txt", "hi", false},
+		{"类型被策略拦截", "/mail/blob/A1?type=text/plain&name=invoice.exe", "hi", false},
+		{"分块无长度", "/mail/blob/A1?type=text/plain&name=a.txt", "hi", true},
+		{"空文件", "/mail/blob/A1?type=text/plain&name=a.txt", "", false},
+		{"超过上限", "/mail/blob/A1?type=text/plain&name=a.txt", strings.Repeat("a", 2<<20), false},
+	}
+
+	seen := map[string]string{}
+	for _, p := range cases {
+		h, up := newHandler(t, func(n string) bool { return strings.HasSuffix(n, ".exe") })
+		req := httptest.NewRequest(http.MethodPost, p.target, strings.NewReader(p.body))
+		if p.unknownLen {
+			req.ContentLength = -1
+		}
+		w := httptest.NewRecorder()
+		routerFor(h, 7).ServeHTTP(w, req)
+		if w.Code == http.StatusOK {
+			t.Fatalf("%s：本该被拒却放行了", p.label)
+		}
+		if up.uploadHits != 0 {
+			t.Fatalf("%s：被拒的附件还是传到了上游 %d 次", p.label, up.uploadHits)
+		}
+		msg := w.Body.String()
+		if strings.Contains(msg, "error.bad_request") && !strings.Contains(msg, "attachment") {
+			t.Fatalf("%s：还在用笼统的 error.bad_request，正文 %s", p.label, msg)
+		}
+		if prev, dup := seen[msg]; dup {
+			t.Fatalf("%s 与「%s」的响应一模一样（%s）：这几种原因没法区分", p.label, prev, msg)
+		}
+		seen[msg] = p.label
+	}
+	if len(seen) != len(cases) {
+		t.Fatalf("期望 %d 种不同的拒绝响应，实际 %d 种", len(cases), len(seen))
+	}
+}
+
 type fakePicker struct {
 	id  string
 	err error

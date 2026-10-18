@@ -2,3 +2,10 @@
 # error.unavailable：邮箱服务（Stalwart）没配或取不到 session 时的提示。
 error:
   unavailable: 邮箱服务暂时不可用，请稍后再试
+  # 附件被代理拒掉的几种原因：以前全挤在 error.bad_request 一句话里，
+  # 用户不知道该改文件名、该压缩、还是该换个文件。
+  attachment_type: 附件缺少文件类型，请重新选择文件后再上传
+  attachment_blocked: 该附件的文件类型不允许上传（可执行文件、脚本与镜像被安全策略拦截）
+  attachment_unknown_size: 附件没有可信的传输长度（分块上传），请重新选择该文件
+  attachment_empty: 附件是空文件（0 字节），请确认内容后再上传
+  attachment_too_large: 附件超过允许的大小上限，请压缩或拆分后再发

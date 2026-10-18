@@ -317,7 +317,9 @@ export function Composer({
         setAttachments((list) =>
           list.map((a) => (a.fileName === file.name && a.state === 'uploading' ? { ...a, state: 'error' } : a)),
         )
-        toast.error(t('mail.compose.attachmentFailed'))
+        // 不再自己 toast：请求没设 silent，框架已经把后端那句**具体原因**
+        // （类型缺失 / 类型被禁 / 没有可信长度 / 空文件 / 超限）弹出来了。
+        // 这里再补一条与原因无关的「上传失败」，等于同一件事两句话，还盖住了有用那句。
       }
       scheduleSave()
     }

@@ -1,3 +1,10 @@
 # Overrides backend message keys (user locale wins over framework, see AGENTS.md section 2).
 error:
   unavailable: Mail service is temporarily unavailable, please try again later
+  # Distinct reasons the proxy refuses an attachment. They used to share one
+  # error.bad_request, so the user could not tell whether to rename, shrink or re-pick the file.
+  attachment_type: The attachment has no file type; please select the file again
+  attachment_blocked: This file type is not allowed (executables, scripts and images are blocked by policy)
+  attachment_unknown_size: The attachment was sent without a reliable length (chunked upload); please select it again
+  attachment_empty: The attachment is an empty file (0 bytes); please check its contents
+  attachment_too_large: The attachment exceeds the allowed size limit; compress or split it first

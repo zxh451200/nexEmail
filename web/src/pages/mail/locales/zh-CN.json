@@ -105,7 +105,6 @@
       "removeRecipient": "移除该收件人",
       "addAttachment": "添加附件",
       "removeAttachment": "移除附件",
-      "attachmentFailed": "附件上传失败，可以重试",
       "quoteAttached": "已带上原文引用",
       "removeQuote": "去掉引用",
       "unknownSender": "发件人",
