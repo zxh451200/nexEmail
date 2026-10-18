@@ -16,7 +16,7 @@
  */
 import type { Methods, Requests } from 'jmap-jam'
 import { ApiError, http } from '@/framework/request/http'
-import { setBlobTemplates, setWriteFailed, vacationSetOutcome } from './api'
+import { createdIdOf, setBlobTemplates, setWriteFailed, vacationSetOutcome } from './api'
 import type {
   CallResult,
   Email,
@@ -414,13 +414,16 @@ export async function saveDraft(
   const res = await callOne<SetResponseLike>(accountId, 'Email/set', body)
   // 方法 ok 不代表草稿写进去了：失败在 notCreated/notUpdated 里。
   // 判不出来就返回成功，界面上会是「已保存」而草稿其实根本没落盘。
-  const alias = draft.createId ?? draft.updateId ?? null
-  const bad = setWriteFailed(res, alias, draft.createId ? 'create' : 'update')
+  // create 走 createdIdOf（既查 notCreated/缺键，也要求真能抠出 id）；
+  // 「没抛错」不等于「写进去了」，判错一次就会在草稿箱里堆重复草稿。
+  if (draft.createId) {
+    const okCreate = createdIdOf(res, draft.createId)
+    if (!okCreate.ok) throw new ApiError(500, okCreate.reason ?? 'jmap/set-failed', 500)
+    return { res, emailId: okCreate.id ?? null }
+  }
+  const bad = setWriteFailed(res, draft.updateId ?? null, 'update')
   if (bad.failed) throw new ApiError(500, bad.reason ?? 'jmap/set-failed', 500)
-  const emailId =
-    draft.updateId ??
-    (res.created && draft.createId ? readCreatedId(res.created[draft.createId]) : null)
-  return { res, emailId }
+  return { res, emailId: draft.updateId ?? null }
 }
 
 /** created 值可能是 {id} 对象或直接是 id 字符串，两种都兼容 */
@@ -472,9 +475,9 @@ export async function sendFromDraft(
   const data = (submit.data ?? {}) as SetResponseLike
   // 「已发送」不能只靠 await 没抛错：EmailSubmission/set 会把失败放进 notCreated
   // （identity 不对、正文超限、队列拒绝……），方法与 HTTP 层都是正常的。
-  const bad = setWriteFailed(data, subCreateId, 'create')
-  if (bad.failed) throw new ApiError(500, bad.reason ?? 'jmap/set-failed', 500)
-  return { submissionId: readCreatedId(data.created?.[subCreateId]), res: data }
+  const okSubmit = createdIdOf(data, subCreateId)
+  if (!okSubmit.ok) throw new ApiError(500, okSubmit.reason ?? 'jmap/set-failed', 500)
+  return { submissionId: okSubmit.id ?? null, res: data }
 }
 
 /* ---------------------------------- Identity ---------------------------------- */

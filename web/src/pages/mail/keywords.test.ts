@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { exceedsAttachmentLimit, firstUsableAccount, isFlagged, isUnread, keywordsLabel, sessionHasCapability, setWriteFailed, vacationSetOutcome } from './keywords.ts'
+import { createdIdOf, exceedsAttachmentLimit, firstUsableAccount, isFlagged, isUnread, keywordsLabel, sessionHasCapability, setWriteFailed, vacationSetOutcome } from './keywords.ts'
 
 const idt = (k: string) => k
 
@@ -92,6 +92,18 @@ test('JMAP 写操作：没抛错不等于写进去了', () => {
   // created 里只有**别人的**别名：这次写没落地，不能因为「created 非空」就放行
   assert.equal(setWriteFailed({ created: { 'other-alias': { id: 'e9' } } }, 'draft-1', 'create').failed, true)
   assert.equal(setWriteFailed({ created: { 'draft-1': { id: 'e9' } } }, 'draft-1', 'create').failed, false)
+})
+
+test('createdIdOf：键在但抠不出 id 也算失败（否则草稿会重复创建）', () => {
+  assert.deepEqual(createdIdOf({ created: { d1: { id: 'em-1' } } }, 'd1'), { ok: true, id: 'em-1' })
+  assert.deepEqual(createdIdOf({ created: { d1: 'em-2' } }, 'd1'), { ok: true, id: 'em-2' })
+  assert.equal(createdIdOf({ created: { d1: null } }, 'd1').ok, false)
+  assert.equal(createdIdOf({ created: { d1: {} } }, 'd1').ok, false)
+  assert.equal(createdIdOf({ created: { other: { id: 'x' } } }, 'd1').ok, false)
+  assert.equal(createdIdOf({ created: { d1: { id: '' } } }, 'd1').ok, false)
+  const denied = createdIdOf({ created: {}, notCreated: { d1: { type: 'invalidProperties' } } }, 'd1')
+  assert.equal(denied.ok, false)
+  assert.equal(denied.reason, 'invalidProperties')
   // update：实测成功形态是 updated:{<id>:null}，值为 null 仍是成功
   assert.equal(setWriteFailed({ updated: { 'e1': null } }, 'e1', 'update').failed, false)
   assert.equal(setWriteFailed({ updated: {}, notUpdated: { e1: { type: 'ifInStateMismatch' } } }, 'e1', 'update').failed, true)

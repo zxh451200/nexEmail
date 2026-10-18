@@ -115,6 +115,22 @@ export function setWriteFailed(
 }
 
 /**
+ * create 类写操作的唯一收口：先看 notCreated/缺键，再把 created 里的真实 id 抠出来。
+ *
+ * 单独成函数是因为「键在但值是 null」这一种（部分实现会这么回）既不算 notCreated，
+ * 又拿不到 id：放过的话调用方以为自己存好了，下一次保存**再 create 一封**，
+ * 草稿箱里就是 N 份重复。所以拿不到 id 必须等同失败。
+ */
+export function createdIdOf(res: SetLike, alias: string): { ok: boolean; id?: string; reason?: string } {
+  const bad = setWriteFailed(res, alias, 'create')
+  if (bad.failed) return { ok: false, reason: bad.reason }
+  const v = res.created?.[alias]
+  const id = typeof v === 'string' ? v : (v && typeof v === 'object' ? (v as { id?: unknown }).id : undefined)
+  if (typeof id !== 'string' || id === '') return { ok: false, reason: 'jmap/created-id-missing' }
+  return { ok: true, id }
+}
+
+/**
  * 判定 VacationResponse/set 到底有没有写进去。
  *
  * 两条实测出来的形状，都得照办：

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Loader2, Save } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -10,8 +10,8 @@ import { Switch } from '@/framework/ui/switch'
 import { Textarea } from '@/framework/ui/textarea'
 import { Button } from '@/framework/ui/button'
 import { cn } from '@/lib/utils'
-import { useQuery } from '@tanstack/react-query'
-import { formatFullDate, toJmapDateTime, type Id, type VacationResponse } from './api'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { formatFullDate, toJmapDateTime, type Id } from './api'
 import { getVacationResponse, setVacationResponse } from './jmap'
 
 interface Form {
@@ -35,10 +35,17 @@ export interface OooCardProps {
  */
 export default function OooCard({ accountId, className }: OooCardProps) {
   const { t, i18n } = useTranslation()
-  const [form, setForm] = useState<Form>(EMPTY)
+  const [form, setFormState] = useState<Form>(EMPTY)
   const [existingId, setExistingId] = useState<Id | null>(null)
   const [saving, setSaving] = useState(false)
-  const [loaded, setLoaded] = useState(false)
+  // 用户改过但还没保存：refetch 回来的值不许把他正在输入的草稿盖掉。
+  const dirtyRef = useRef(false)
+  const qc = useQueryClient()
+
+  const setForm = (updater: (prev: Form) => Form) => {
+    dirtyRef.current = true
+    setFormState(updater)
+  }
 
   const q = useQuery({
     queryKey: ['mail', 'vacation', accountId],
@@ -46,19 +53,21 @@ export default function OooCard({ accountId, className }: OooCardProps) {
     queryFn: () => getVacationResponse(accountId!),
   })
 
+  // 服务端是真相：每次拿到新数据都同步回来。以前这里用 loaded 上了个一次性闩，
+  // 保存成功后重开面板读到的还是旧状态（真机实测：get 已回 isEnabled:true，界面仍显示「关闭」）。
   useEffect(() => {
-    if (!q.data || loaded) return
-    const v: VacationResponse = q.data
-    setForm({
+    const v = q.data
+    if (!v) return
+    setExistingId(v.id ?? 'singleton')
+    if (dirtyRef.current) return
+    setFormState({
       isEnabled: !!v.isEnabled,
       fromDate: v.fromDate ?? '',
       toDate: v.toDate ?? '',
       subject: v.subject ?? '',
       textBody: v.textBody ?? '',
     })
-    setExistingId(v.id ?? 'vacation')
-    setLoaded(true)
-  }, [q.data, loaded])
+  }, [q.data])
 
   const onSave = async () => {
     if (!accountId) return
@@ -89,6 +98,18 @@ export default function OooCard({ accountId, className }: OooCardProps) {
         return
       }
       setExistingId(next.id)
+      // 本地先按刚写进去的值显示，再让 get 回来对齐：两边都省不掉——
+      // 只 invalidate 会让状态慢一帧，只改本地则拿不到服务端规范化后的值。
+      dirtyRef.current = false
+      setFormState((f) => ({
+        ...f,
+        isEnabled: !!next.isEnabled,
+        fromDate: next.fromDate ?? '',
+        toDate: next.toDate ?? '',
+        subject: next.subject ?? '',
+        textBody: next.textBody ?? '',
+      }))
+      void qc.invalidateQueries({ queryKey: ['mail', 'vacation', accountId] })
       toast.success(t('mail.ooo.saved'))
     } catch {
       toast.error(t('mail.ooo.saveFailed'))
