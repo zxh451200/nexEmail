@@ -5,7 +5,6 @@ package mail
 
 import (
 	"context"
-	"errors"
 	"strconv"
 	"time"
 
@@ -28,8 +27,10 @@ const (
 	proxyRateWindow = time.Minute
 )
 
-// ErrNoMailbox 是该用户名下没有可用邮箱。对外统一 403，不解释细节。
-var ErrNoMailbox = errors.New("mail: no mailbox for this user")
+// ErrNoMailbox 是该用户名下没有可用邮箱。**就用 jmap 里那一个值**：
+// 代理要靠 errors.Is 认出这一种情况才能给出「你没绑定邮箱」这句可执行的话，
+// 自己再 errors.New 一个同文案的变量会让两边永远对不上。
+var ErrNoMailbox = jmap.ErrNoMailbox
 
 // configSource 是代理需要的配置形状（实现见 internal/mail/settings）。
 type configSource interface {

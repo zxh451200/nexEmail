@@ -8,3 +8,6 @@ error:
   attachment_unknown_size: The attachment was sent without a reliable length (chunked upload); please select it again
   attachment_empty: The attachment is an empty file (0 bytes); please check its contents
   attachment_too_large: The attachment exceeds the allowed size limit; compress or split it first
+  # This one is about the caller's own account, so it can be stated plainly
+  # instead of hiding it behind the same generic error.forbidden as a real permission denial.
+  no_mailbox_bound: This account has no mailbox bound to it yet; ask an administrator to provision one under Mail Accounts

@@ -440,6 +440,16 @@ func TestSessionWithoutMailboxIsRefused(t *testing.T) {
 	if w := get(t, routerFor(h2, 7), "/mail/session"); w.Code != http.StatusBadRequest {
 		t.Fatalf("无 picker 且无 accountId 应 400，得到 %d", w.Code)
 	}
+
+	// 「你没绑定邮箱」与「查询失败/越权」必须是两句话：前者说的是调用者自己，
+	// 可以直接告诉他下一步；后者不许借这句文案泄露任何别人的存在性。
+	h3, _ := newHandlerWithPicker(t, fakePicker{err: ErrNoMailbox})
+	if w3 := get(t, routerFor(h3, 7), "/mail/session"); !strings.Contains(w3.Body.String(), "error.no_mailbox_bound") {
+		t.Errorf("没绑定邮箱应回可执行的那句，实际 %s", w3.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "no_mailbox_bound") {
+		t.Errorf("picker 报别的错却被标成「没绑定邮箱」：%s", w.Body.String())
+	}
 }
 
 func tailOf(list []string) string {

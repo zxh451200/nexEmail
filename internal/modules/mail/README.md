@@ -85,6 +85,10 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 
 菜单种子按 code 幂等、**已存在的行不改**（`core/seed` 的约定，后台改过的配置不能被启动时覆盖）。所以如果某个库是在这版权限口径之前种过菜单的，`/mail` 那行的 perm 还停在 `mail:view`：菜单看得见、点进去空白（数据面要 `mail:use`）。这属于数据，去后台「菜单管理」把权限码改掉即可，别改 `seed.go` 去硬覆盖。
 
+**三条页面各是顶层菜单行**（`/mail`→`mail:use`、`/mail/setup`→`mail:view`、`/mail/check`→`maildomain:list`），别挂回 `/mail` 下面：前端 `buildMenuFromServer` 只渲染 dir→leaf 两层，而 `/mail` 这行是 `type=menu`，挂在它下面的子页**连超管侧边栏都不出现**（真机验过：只有 `maildomain:list` 的角色因此彻底没有体检入口，页面只能直链进）。空库跑完向导后查 `sys_menu`，这三行 `parent_id` 应当都是 0。
+
+**403 有两种，只有一种该说「没权限」**：`GET /mail/session` 遇到「这个账号还没绑定邮箱」回 `error.no_mailbox_bound`（说的是调用者自己，可以直接给出下一步），其余失败（越权、库出错）保持笼统 `error.forbidden`。判据是 picker 明确给的 `ErrNoMailbox`——不能写成「`picked == ""` 就算没邮箱」，越权与失败也带空 id，那样会把权限问题误报成「你没邮箱」；这条正是被自己的测试抓出来的。
+
 别名（`GET/POST/DELETE /mailaccounts/:id/aliases[/:aid]`）走**锁住账号行 → 算全量列表 → 先推上游成功、才改本地台账**的顺序：上游是整数组替换语义，反过来会留下一个永远收不到信的别名，台账就不可信了；两个并发新增如果不串行，后推的那份会少一项。`FOR UPDATE` 会横跨一次上游 HTTP 调用（秒级），这是刻意的取舍——宁可慢，也不要丢别名。上游成功而本地写失败时留一条 `mail_sync_log(kind="alias", target="alias:<账号ID>")`，补偿动作是**整表重推**（`ReconcileAliases`），一次就收敛两种漂移方向。别名长度上限 255，与列宽一致。
 
 

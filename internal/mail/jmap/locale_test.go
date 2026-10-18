@@ -15,12 +15,14 @@ import (
 	"nexemail/core/i18n"
 )
 
-var attachmentKeys = []string{
+// mailMessageKeys 是邮箱侧自有的后端文案 key：少一条，用户看到的就是裸 key。
+var mailMessageKeys = []string{
 	"error.attachment_type",
 	"error.attachment_blocked",
 	"error.attachment_unknown_size",
 	"error.attachment_empty",
 	"error.attachment_too_large",
+	"error.no_mailbox_bound",
 }
 
 func repoRoot(t *testing.T) string {
@@ -41,7 +43,7 @@ func repoRoot(t *testing.T) string {
 	}
 }
 
-func TestAttachmentRefusalMessagesResolveInBothLanguages(t *testing.T) {
+func TestMailMessageKeysResolveInBothLanguages(t *testing.T) {
 	langs := []config.Language{
 		{Code: "zh-CN", Name: "简体中文", Dir: "ltr", Default: true},
 		{Code: "en-US", Name: "English", Dir: "ltr"},
@@ -53,7 +55,7 @@ func TestAttachmentRefusalMessagesResolveInBothLanguages(t *testing.T) {
 
 	for _, lang := range []string{"zh-CN", "en-US"} {
 		seen := map[string]string{}
-		for _, key := range attachmentKeys {
+		for _, key := range mailMessageKeys {
 			got := b.T(lang, key)
 			if got == key || strings.TrimSpace(got) == "" {
 				t.Fatalf("%s 的 %s 没有文案（拿到 %q）：config/locales 少这一条，用户会看见裸 key", lang, key, got)
@@ -64,11 +66,17 @@ func TestAttachmentRefusalMessagesResolveInBothLanguages(t *testing.T) {
 			seen[got] = key
 		}
 		if lang == "zh-CN" {
-			// 顺手确认这是给人读的一句话，不是术语堆砌
-			for _, key := range attachmentKeys {
+			// 附件那几条要一眼看得出在说附件；没绑定邮箱那条要给出下一步（找管理员开通）。
+			for _, key := range mailMessageKeys {
+				if !strings.HasPrefix(key, "error.attachment_") {
+					continue
+				}
 				if s := b.T(lang, key); !strings.Contains(s, "附件") {
 					t.Errorf("%s 的中文文案没提到附件： %q", key, s)
 				}
+			}
+			if s := b.T(lang, "error.no_mailbox_bound"); !strings.Contains(s, "邮箱") || !strings.Contains(s, "管理员") {
+				t.Errorf("no_mailbox_bound 的中文没写主体或下一步：%q", s)
 			}
 		}
 	}

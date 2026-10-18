@@ -9,3 +9,6 @@ error:
   attachment_unknown_size: 附件没有可信的传输长度（分块上传），请重新选择该文件
   attachment_empty: 附件是空文件（0 字节），请确认内容后再上传
   attachment_too_large: 附件超过允许的大小上限，请压缩或拆分后再发
+  # 「没绑定邮箱」与「没权限」以前共用一句 error.forbidden，连复核的人都会误判成权限问题。
+  # 这条说的是调用者自己，不涉及别人的存在性，可以直接明说并给出下一步。
+  no_mailbox_bound: 当前账号还没有绑定邮箱，请联系管理员在「邮箱账号」里为你开通

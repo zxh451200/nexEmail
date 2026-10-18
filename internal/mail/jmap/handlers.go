@@ -103,6 +103,15 @@ func (h *Handler) Session(c *gin.Context) {
 		picked, err := h.px.pick.FirstAccountFor(c.Request.Context(), int64(cl.UserID))
 		if err != nil || picked == "" {
 			h.log.Info("mail: no mailbox for user", zap.Int64("user", int64(cl.UserID)))
+			// 「你没绑定邮箱」与「你没权限/查询失败」不是一回事，以前两句都回 error.forbidden，
+			// 结果连复核的人都会把它当成权限问题（真实发生：安全复核要去看代码才知道 403 是哪一条）。
+			// 前者说的是调用者自己，不泄露任何别人的存在性，可以明说；其余一律保持笼统。
+			// 判据只有这两种：picker 明确给 ErrNoMailbox，或者无错却返回空 id。
+			// 不能写成 `picked == "" || ...`：越权与数据库失败同样带空 id，那样会把它们都说成「你没邮箱」。
+			if errors.Is(err, ErrNoMailbox) || (err == nil && picked == "") {
+				response.Fail(c, response.Forbidden("error.no_mailbox_bound"))
+				return
+			}
 			response.Fail(c, response.Forbidden("error.forbidden"))
 			return
 		}
