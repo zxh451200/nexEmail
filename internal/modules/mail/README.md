@@ -80,7 +80,9 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 - `/#/mail` 每次刷新都要 `POST /mail/jmap`，所以菜单 perm 是 `mail:use`。给它 `mail:view` 的角色进来看到的是一片空白（读邮件也是走那个入口），这是当初配错权限最容易踩的坑。
 - `/#/mail/setup` 只读 `GET /mail/session` → `mail:view` 够。
 - `/#/mail/check` 打的是 `/maildomains` 与 `/maildomains/:id/check` → `maildomain:list`；「开始体检」按钮另用 `Can perm="maildomain:edit"` 包裹，只有 list 的人能看上次结果、不能重跑（重跑会打外部 DNS 并落库）。
-- 收件人补全走 `GET /mail/recipients`（`mail:use`），**不走后台 `GET /users`**：后者要 `user:list`，而「能把邮件发给同事」不该以「能翻后台用户表」为前提。它只回 `{email, displayName}`，且只列本租户已启用、已开通的邮箱；搜索词里的 `%` 与 `_` 会被丢掉（否则输入一个 `%` 等于导出全租户地址）。
+- 收件人补全走 `GET /mail/recipients`（`mail:use`），**不走后台 `GET /users`**：后者要 `user:list`，而「能把邮件发给同事」不该以「能翻后台用户表」为前提。它只回 `{email, displayName}`，且只列本租户已启用、已开通的邮箱；搜索词里的 `%`、`_` 与 `\` 会被丢掉（否则输入一个 `%` 等于导出全租户地址，而 MySQL 还会把 `\` 当 LIKE 的转义符）。
+
+菜单种子按 code 幂等、**已存在的行不改**（`core/seed` 的约定，后台改过的配置不能被启动时覆盖）。所以如果某个库是在这版权限口径之前种过菜单的，`/mail` 那行的 perm 还停在 `mail:view`：菜单看得见、点进去空白（数据面要 `mail:use`）。这属于数据，去后台「菜单管理」把权限码改掉即可，别改 `seed.go` 去硬覆盖。
 
 别名（`GET/POST/DELETE /mailaccounts/:id/aliases[/:aid]`）走**锁住账号行 → 算全量列表 → 先推上游成功、才改本地台账**的顺序：上游是整数组替换语义，反过来会留下一个永远收不到信的别名，台账就不可信了；两个并发新增如果不串行，后推的那份会少一项。`FOR UPDATE` 会横跨一次上游 HTTP 调用（秒级），这是刻意的取舍——宁可慢，也不要丢别名。上游成功而本地写失败时留一条 `mail_sync_log(kind="alias", target="alias:<账号ID>")`，补偿动作是**整表重推**（`ReconcileAliases`），一次就收敛两种漂移方向。别名长度上限 255，与列宽一致。
 
@@ -172,7 +174,9 @@ NEXADMIN_VERIFY_USER=root NEXADMIN_VERIFY_PASSWORD=123456 NEXADMIN_VERIFY_NAME=n
   go test -p 1 ./internal/modules/mailaccount/ -run TestLive -v
 ```
 
-本机实测结果（2026-10-17，MySQL 8.0.12 与 PostgreSQL 18.6 各跑一遍，全绿）：001–004 迁移在两引擎逐条执行通过、关键列都在；8 个并发抢占同一条 `mail_sync_log` 恰好成功 1 次；running 行不能被二次抢占；stale running 能回到 failed；并发新增两个别名时最后一次推送含两条（把 `FOR UPDATE` 摘掉，这条立刻变红并复现「上游少一个别名」）；重复别名归 409 而不是 500。
+本机实测结果（2026-10-17，MySQL 8.0.12 与 PostgreSQL 18.6 各跑一遍，全绿）：001–004 迁移在两引擎逐条执行通过、关键列都在；8 个并发抢占同一条 `mail_sync_log` 恰好成功 1 次；running 行不能被二次抢占；stale running 能回到 failed；并发新增两个别名时最后一次推送含两条（把 `FOR UPDATE` 摘掉，这条立刻变红并复现「上游少一个别名」）；重复别名归 409 而不是 500；`GET /mail/recipients` 的 `LOWER(col) LIKE ?` 在两引擎真执行过（中文显示名能命中、`%`/`_` 作通配符失效、停用与未开通的行不出现）。
+
+**这些并发闸是「无 -race」跑的**：`go test -race` 需要 cgo，而这台 Windows 机器上没有 C 工具链（`gcc`/`clang` 都不存在，`go test -race` 直接拒绝）。所以它们证明的是「行为正确（结果唯一、锁生效）」，**没有**证明「不存在数据竞争」。有 Linux/带 gcc 的环境时值得补一遍 `go test -race ./internal/...`。
 
 **mariadb 这一条没被真库执行过，而且原来那句解释是错的**：本项目的 mariadb 迁移文件与 mysql 的四份**逐字节相同**（001–004 的 md5 全部相等），用的 DDL 也是 `ADD COLUMN a, ADD COLUMN b` 这种一列一写的形式，不存在 `ADD COLUMN (a,b)` 括号写法；解析一致性测试因此**证明不了任何引擎差异**（两份相同 ⇒ 零覆盖）。它现在只是「同一份语法两个引擎都接受」的假设，MariaDB 10.1+ 对 `DATETIME(3)`/`TEXT`/前缀索引都支持，但**假设不等于跑过**。上 mariadb 之前必须拿一个真的 10.x 实例把上面三条闸重跑一遍（本机没有 mariadb，别假设它绿）。
 

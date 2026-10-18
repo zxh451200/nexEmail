@@ -29,6 +29,12 @@ type Request struct {
 	MethodCalls [][]any  `json:"methodCalls"`
 
 	// AccountIDs 是全部方法参数里出现的 accountId / fromAccountId（去重、保序）。
+	//
+	// 只扫**顶层**键（后缀匹配 accountid）：嵌套对象里的 accountId 不参与归属校验，
+	// 例如 urn:ietf:params:jmap:core 的 PushSubscription/set 把 accountId 藏在 types[] 里。
+	// 这不是放行越权：代理注入的是**当前用户自己那把凭据**，上游会按这把凭据判所有权，
+	// 嵌套指向别人的账号只会被上游拒掉，浏览器从来没有更宽的能力。
+	// 之所以还标出来，是因为这条判定依赖上游，不由本代理证明。
 	AccountIDs []string
 	// Methods 是方法名，仅用于访问日志。
 	Methods []string
