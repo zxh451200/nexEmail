@@ -25,6 +25,7 @@ type upstream struct {
 	jmapHits   int
 	uploadHits int
 	dlHits     int
+	sessHits   int
 	authSeen   []string
 }
 
@@ -44,6 +45,7 @@ func (u *upstream) mux() *http.ServeMux {
 		}
 	}
 	mux.HandleFunc(SessionPath, func(w http.ResponseWriter, r *http.Request) {
+		u.sessHits++
 		u.authSeen = append(u.authSeen, r.Header.Get("Authorization"))
 		_ = json.NewEncoder(w).Encode(doc())
 	})
@@ -77,6 +79,11 @@ func newHandler(t *testing.T, blocked func(string) bool) (*Handler, *upstream) {
 // apiHostOverride 让 session 文档指向别的主机，用来验证同主机转发校验。
 func newHandlerWithAPIHost(t *testing.T, apiHostOverride string, blocked func(string) bool) (*Handler, *upstream) {
 	t.Helper()
+	return newHandlerWith(t, apiHostOverride, blocked, &fakeResolver{creds: defaultCreds()})
+}
+
+func newHandlerWith(t *testing.T, apiHostOverride string, blocked func(string) bool, res Resolver) (*Handler, *upstream) {
+	t.Helper()
 	up := &upstream{}
 	srv := httptest.NewServer(up.mux())
 	t.Cleanup(srv.Close)
@@ -86,13 +93,54 @@ func newHandlerWithAPIHost(t *testing.T, apiHostOverride string, blocked func(st
 		up.apiHost = apiHostOverride
 	}
 
-	px := NewProxy(srv.URL, &fakeResolver{creds: defaultCreds()}, Options{
+	px := NewProxy(srv.URL, res, Options{
 		Timeout: 5 * time.Second,
 		MaxCall: 1 << 20,
 		MaxBlob: 1 << 20,
 		Blocked: blocked,
 	})
 	return NewHandler(px, zap.NewNop()), up
+}
+
+// scopedResolver 比 fakeResolver 更贴近真后端。真实实现是**按 user_id 与 account_id 一起查台账**
+// （internal/modules/mailaccount/credential.go 的 CredentialFor），而 fakeResolver 只按
+// `userID != 7` 一刀切，演不出「这个 accountId 确实存在、但属于另一个人」。
+// Session 的 `?accountId=` 与 blob 的 `:accountId` 都直接吃客户端给的 id，
+// 这个区别必须能表达——否则把归属校验删掉也不会有任何测试变红。
+type scopedResolver struct{ owner map[string]int64 }
+
+func (s scopedResolver) CredentialFor(_ context.Context, userID int64, accountID string) (string, error) {
+	if want, ok := s.owner[accountID]; !ok || want != userID {
+		return "", ErrNotOwned
+	}
+	c, ok := defaultCreds()[accountID]
+	if !ok {
+		return "", ErrNotOwned
+	}
+	return c, nil
+}
+
+// GET /mail/session 带上别人的 accountId 必须 403，且一次都不许去上游取 session：
+// 那一步拿的是**别人邮箱的凭据**，回给浏览器的端点与账号视图也就跟着是别人的。
+func TestSessionRejectsForeignAccountID(t *testing.T) {
+	res := scopedResolver{owner: map[string]int64{"A1": 7, "A2": 7, "A3": 3}}
+
+	h, up := newHandlerWith(t, "", nil, res)
+	if w := get(t, routerFor(h, 7), "/mail/session?accountId=A3"); w.Code != http.StatusForbidden {
+		t.Fatalf("foreign: status = %d, want 403 (body=%s)", w.Code, w.Body.String())
+	}
+	if up.sessHits != 0 {
+		t.Fatalf("越权的 session 请求打到上游 %d 次，归属校验已失效", up.sessHits)
+	}
+
+	// 反向对照：同一个 id 由其属主来问必须通，否则红的可能只是路径或参数写错。
+	h2, up2 := newHandlerWith(t, "", nil, res)
+	if w := get(t, routerFor(h2, 3), "/mail/session?accountId=A3"); w.Code != http.StatusOK {
+		t.Fatalf("owner: status = %d body=%s", w.Code, w.Body.String())
+	}
+	if up2.sessHits != 1 {
+		t.Fatalf("owner sessHits = %d, want 1", up2.sessHits)
+	}
 }
 
 func routerFor(h *Handler, userID int64) *gin.Engine {
@@ -254,6 +302,51 @@ func TestDownloadStreamsThroughProxy(t *testing.T) {
 	}
 	if up.dlHits != 1 {
 		t.Fatalf("dlHits = %d", up.dlHits)
+	}
+}
+
+// 附件的两个入口都是拿 **URL 里的 :accountId** 去换凭据的，所以归属判定必须和数据面
+// 方法调用一样钉在这里：换成别人的 accountId 要 403，且一次都不许打上游。
+// 少这一条闸，将来谁把 blob handler 里的 resolveOne 改成「按 accountId 直接查凭据」，
+// 现有测试全绿，而跨账号读写附件的门就开了（越权判定被外包给上游 ACL 是不可接受的，
+// 这条与 TestCallOwnershipGate 是同一个不变量的两个入口）。
+func TestBlobRoutesEnforceOwnership(t *testing.T) {
+	// 越权上传：403，且上游一次都没收到
+	h, up := newHandler(t, nil)
+	if w := post(t, routerFor(h, 8), "/mail/blob/A1?type=text/plain&name=a.txt", "hi"); w.Code != http.StatusForbidden {
+		t.Fatalf("foreign upload: status = %d, want 403 (body=%s)", w.Code, w.Body.String())
+	}
+	if up.uploadHits != 0 {
+		t.Fatalf("越权上传打到上游 %d 次，blob 归属校验已失效", up.uploadHits)
+	}
+
+	// 越权下载：同样 403，且不许把别人的 blob 流回来
+	h2, up2 := newHandler(t, nil)
+	w2 := get(t, routerFor(h2, 8), "/mail/blob/A1/b1?type=image/png&name=pic.png")
+	if w2.Code != http.StatusForbidden {
+		t.Fatalf("foreign download: status = %d, want 403 (body=%s)", w2.Code, w2.Body.String())
+	}
+	if up2.dlHits != 0 {
+		t.Fatalf("越权下载打到上游 %d 次，blob 归属校验已失效", up2.dlHits)
+	}
+	if w2.Body.String() == "PNG" {
+		t.Fatalf("越权下载把属主的 blob 内容回给了别人")
+	}
+
+	// 反向对照：同一路径换成属主必须通。没有这一半，上面两条红也可能是路由/参数写错了，
+	// 而不是归属校验在起作用。
+	h3, up3 := newHandler(t, nil)
+	if w := post(t, routerFor(h3, 7), "/mail/blob/A1?type=text/plain&name=a.txt", "hi"); w.Code != http.StatusOK {
+		t.Fatalf("owner upload: status = %d body=%s", w.Code, w.Body.String())
+	}
+	if up3.uploadHits != 1 {
+		t.Fatalf("owner uploadHits = %d, want 1", up3.uploadHits)
+	}
+	if w := get(t, routerFor(h3, 7), "/mail/blob/A1/b1?type=image/png&name=pic.png"); w.Code != http.StatusOK || w.Body.String() != "PNG" {
+		t.Fatalf("owner download: status = %d body=%q", w.Code, w.Body.String())
+	}
+	if up3.dlHits != 1 {
+		t.Fatalf("owner dlHits = %d, want 1", up3.dlHits)
 	}
 }
 
