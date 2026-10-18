@@ -25,11 +25,13 @@ import {
   isUnread,
   roleKeyOfMailbox,
   sessionHasCapability,
+  setWriteFailed,
   useJmapSession,
   useMailAccounts,
   type Email,
   type Id,
   type Mailbox,
+  type SetLike,
 } from './api'
 import {
   EMAIL_LIST_PROPERTIES,
@@ -48,6 +50,7 @@ import {
   setEmailKeywords,
   POLL_INTERVAL_MS,
   type KeywordsPatch,
+  type SetResponseLike,
 } from './jmap'
 import type { ThreadEmailInput, ThreadRow } from './threads'
 import { buildThreadTrees, threadRows } from './threads'
@@ -67,6 +70,54 @@ interface Filters {
 const EMPTY_FILTERS: Filters = { keyword: '', from: '', unreadOnly: false, hasAttachment: false, after: '', before: '' }
 
 const PAGE_SIZE = 30
+
+/**
+ * 移动（`Mailbox/set` 的 `updateEmails`）里到底有哪几封没落进去。
+ *
+ * 这里**不能**直接套 `setWriteFailed(res, emailId, 'update')`：那条路径判的是
+ * `Email/set.update` 的扁平形状（顶层键 = 邮件 id）。而 RFC 8621 §5.3 规定走
+ * `updateEmails` 时 `updated`/`notUpdated` 的顶层键是**邮箱 id**、邮件 id 在第二层，
+ * 上游也允许把 `updated` 回成空对象（mock 与实测都是 `{}`）——按邮件 id 去查顶层
+ * 会把每一次成功都读成失败。所以判据只用「notUpdated 里有没有这批邮件」，
+ * 两种形状（两层 / 扁平）都兼容，并把失败的封数交回调用点做文案。
+ */
+function failedMoveIds(notUpdated: SetLike['notUpdated'], requested: string[]): string[] {
+  if (!notUpdated || Object.keys(notUpdated).length === 0) return []
+  const wanted = new Set(requested)
+  const out = new Set<string>()
+  for (const [key, value] of Object.entries(notUpdated)) {
+    const nested = value && typeof value === 'object' && !('type' in value)
+    if (nested && !wanted.has(key)) {
+      // 两层形状：{ <mailboxId>: { <emailId>: problem } }
+      for (const emailId of Object.keys(value as Record<string, unknown>)) out.add(emailId)
+      continue
+    }
+    // 扁平形状：{ <emailId>: problem }
+    out.add(key)
+  }
+  const hits = requested.filter((id) => out.has(id))
+  // 兜底：notUpdated 非空却一个都对不上 ⇒ 整批按失败处理，不给「静默没移动」留活路
+  return hits.length > 0 ? hits : requested.slice()
+}
+
+/**
+ * 关键字写入（`Email/set.update`，标已读 / 标星）里哪几封没落进去。
+ * 成功形态是 `updated:{<id>:null}`（值为 null，判键在不在），失败原因在 `notUpdated` 里，
+ * 方法层照旧 ok —— 判定口径复用 keywords.ts 的 `setWriteFailed`，不在这儿另立一套。
+ */
+function failedUpdateIds(res: SetLike, requested: string[]): string[] {
+  if (requested.length === 0) return []
+  const nu = res.notUpdated
+  if (nu && Object.keys(nu).length > 0) {
+    const hits = requested.filter((id) => Object.prototype.hasOwnProperty.call(nu, id))
+    return hits.length > 0 ? hits : requested.slice()
+  }
+  // 没有 notUpdated 也不等于写成功：整批里没出现在 updated 的那些就是没证据的那些
+  if (!setWriteFailed(res, requested[0], 'update').failed) return []
+  const updatedKeys = new Set(Object.keys(res.updated ?? {}))
+  const missing = requested.filter((id) => !updatedKeys.has(id))
+  return missing.length > 0 ? missing : requested.slice()
+}
 
 function MailboxRail({
   mailboxes,
@@ -162,6 +213,10 @@ export default function MailPage() {
   const [composerSeed, setComposerSeed] = useState<ComposerSeed>({})
   const [oooOpen, setOooOpen] = useState(false)
   const stateRef = useRef<{ email: string | null; mailbox: string | null }>({ email: null, mailbox: null })
+  // 轮询掉线只报一次：每 45s 弹一条会把用户淹掉，且不告警就等于「界面不刷新」没人知道原因
+  const pollDownRef = useRef(false)
+  // 上一次轮询归属的账号：只有真的换账号才重置状态位（语言切换重启 effect 不该触发全量重取）
+  const polledAccountRef = useRef<Id | null>(null)
 
   const mailboxesQ = useQuery({
     queryKey: ['mail', 'mailboxes', accountId],
@@ -312,6 +367,15 @@ export default function MailPage() {
   // 轮询增量：一期没有推送，靠 Email/changes + Mailbox/changes
   useEffect(() => {
     if (!accountId) return
+    // 换账号必须把 state 退回 null：JMAP 的 state 位是**按账号**的，
+    // 拿上一个账号的 email/mailbox state 去打新账号，第一轮就会回
+    // stateMismatch / olderStateNotAvailable，而且每 45s 重复同一个必败请求。
+    // 放在这里而不是另起一个 effect，是为了让「清 state」和「起轮询」同一时刻发生。
+    if (polledAccountRef.current !== accountId) {
+      polledAccountRef.current = accountId
+      stateRef.current = { email: null, mailbox: null }
+      pollDownRef.current = false
+    }
     let alive = true
     const tick = async () => {
       try {
@@ -321,10 +385,26 @@ export default function MailPage() {
         ])
         if (!alive) return
         stateRef.current = { email: e.newState ?? stateRef.current.email, mailbox: m.newState ?? stateRef.current.mailbox }
+        // 掉线后恢复：期间可能漏掉了变更，补一次全量刷新，并把「已恢复」告诉用户
+        if (pollDownRef.current) {
+          pollDownRef.current = false
+          toast.success(t('mail.poll.recovered'))
+          await refresh()
+          return
+        }
         const changed = [...(e.new ?? []), ...(e.updated ?? [])].length > 0 || (e.destroyed ?? []).length > 0
         if (changed) await refresh()
       } catch {
-        // 轮询失败静默：下一次 tick 会再来，不打扰用户
+        if (!alive) return
+        // 失败必须把 state 退回 null，让下一轮做全量：留着旧 state 就是每 45s 撞同一堵墙，
+        // 界面从此不再刷新。同时把列表标脏，别让用户对着陈旧数据。
+        stateRef.current = { email: null, mailbox: null }
+        if (pollDownRef.current) return
+        pollDownRef.current = true
+        void qc.invalidateQueries({ queryKey: ['mail', 'mailboxes', accountId] })
+        void qc.invalidateQueries({ queryKey: ['mail', 'query', accountId] })
+        void qc.invalidateQueries({ queryKey: ['mail', 'list', accountId] })
+        toast.error(t('mail.poll.gap'))
       }
     }
     void tick()
@@ -333,41 +413,75 @@ export default function MailPage() {
       alive = false
       window.clearInterval(timer)
     }
-  }, [accountId, refresh])
+  }, [accountId, refresh, qc, t])
 
+  /**
+   * 标已读 / 标星。**刻意不做乐观更新**：JMAP 的方法 ok 不等于对象写成功，
+   * 乐观翻转后再被服务端拒绝就会得到「界面上已读、刷新后又变未读」的假象。
+   * 这里照原样刷新列表，成功保持静默，只在真没写进去时给一条可见的失败提示——
+   * 否则用户的观感就是「点了没反应」。
+   */
   const patchKeywords = async (ids: string[], patch: KeywordsPatch) => {
     if (!accountId || ids.length === 0) return
+    let res: SetResponseLike
     try {
-      await setEmailKeywords(accountId, ids, patch)
-      await refresh()
+      res = await setEmailKeywords(accountId, ids, patch)
     } catch {
-      toast.error(t('mail.toast.actionFailed'))
+      // 整个请求都没回来（网络 / problem）：同样要说出来，别静默
+      await refresh()
+      toast.error(t('mail.toast.markFailed', { total: ids.length }))
+      return
     }
+    await refresh()
+    const failed = failedUpdateIds(res, ids)
+    if (failed.length === 0) return
+    toast.error(
+      failed.length === ids.length
+        ? t('mail.toast.markFailed', { total: ids.length })
+        : t('mail.toast.markPartial', { total: ids.length, failed: failed.length }),
+    )
   }
 
   const moveTo = async (ids: string[], target: Id | null) => {
     if (!accountId || !target || ids.length === 0) return
+    let res: SetResponseLike
     try {
-      await moveEmails(accountId, ids, target)
-      await refresh()
-      toast.success(t('mail.toast.moved'))
+      res = await moveEmails(accountId, ids, target)
     } catch {
-      toast.error(t('mail.toast.actionFailed'))
+      await refresh()
+      toast.error(t('mail.toast.moveFailed', { total: ids.length }))
+      return
     }
+    // 先刷新再报结果：界面显示的必须是服务器上的真实位置，不是「我们希望它移动了」
+    await refresh()
+    const failed = failedMoveIds(res.notUpdated, ids)
+    if (failed.length === 0) toast.success(t('mail.toast.moved'))
+    else if (failed.length === ids.length) toast.error(t('mail.toast.moveFailed', { total: ids.length }))
+    else toast.error(t('mail.toast.movePartial', { total: ids.length, failed: failed.length }))
   }
 
   const destroy = async (ids: string[]) => {
     if (!accountId || ids.length === 0) return
     if (!(await confirm({ destructive: true, title: t('mail.action.delete'), description: t('mail.confirm.delete') }))) return
+    let res: SetResponseLike
     try {
-      await destroyEmails(accountId, ids)
-      setSelected([])
-      if (openEmailId && ids.includes(openEmailId)) setOpenEmailId(null)
-      await refresh()
-      toast.success(t('mail.toast.deleted'))
+      res = await destroyEmails(accountId, ids)
     } catch {
-      toast.error(t('mail.toast.actionFailed'))
+      await refresh()
+      toast.error(t('mail.toast.destroyFailed', { total: ids.length }))
+      return
     }
+    setSelected([])
+    if (openEmailId && ids.includes(openEmailId)) setOpenEmailId(null)
+    await refresh()
+    // destroyed / notDestroyed 才是删除的真实结果：await 没抛错不代表删掉了
+    //（不在 trash 里、没权限、ifInState 冲突都会整批躺在 notDestroyed 里）。
+    // 既没进 destroyed 也没进 notDestroyed 的那些同样算没删掉——没有任何写入证据。
+    const done = new Set((res.destroyed ?? []).map((id) => String(id)))
+    const failed = ids.filter((id) => !done.has(id))
+    if (failed.length === 0) toast.success(t('mail.toast.deleted'))
+    else if (failed.length === ids.length) toast.error(t('mail.toast.destroyFailed', { total: ids.length }))
+    else toast.error(t('mail.toast.destroyPartial', { total: ids.length, failed: failed.length }))
   }
 
   const openThread = async (row: ThreadRow) => {
@@ -375,7 +489,9 @@ export default function MailPage() {
     setOpenEmailId(id)
     if (!accountId) return
     const hit = emailById.get(id)
-    if (hit && isUnread(hit)) void setEmailKeywords(accountId, [id], seenPatch(true)).then(refresh).catch(() => undefined)
+    // 原来这里是 `.then(refresh).catch(() => undefined)`：真抛错也被吞成静默，
+    // 用户看到的就是「读过之后它还是未读」却没有任何解释。改走同一条报失败的路。
+    if (hit && isUnread(hit)) void patchKeywords([id], seenPatch(true))
   }
 
   const startCompose = (seed: ComposerSeed) => {

@@ -68,7 +68,17 @@
     "toast": {
       "actionFailed": "The action failed. Please try again.",
       "moved": "Moved",
-      "deleted": "Deleted"
+      "deleted": "Deleted",
+      "movePartial": "{{total}} message(s): {{failed}} were not moved",
+      "moveFailed": "None of the {{total}} message(s) were moved. Please retry.",
+      "destroyPartial": "{{total}} message(s): {{failed}} were not deleted",
+      "destroyFailed": "None of the {{total}} message(s) were deleted. Please retry.",
+      "markPartial": "{{total}} message(s): {{failed}} kept their old flags",
+      "markFailed": "None of the {{total}} message(s) got the new flag. Please retry."
+    },
+    "poll": {
+      "gap": "Mail sync lost. Falling back to reloading the full list.",
+      "recovered": "Mail sync restored"
     },
     "confirm": {
       "delete": "These messages will be deleted permanently and cannot be recovered. Continue?"
@@ -121,6 +131,10 @@
       "noIdentity": "No sending identity found; cannot send",
       "sent": "Submission accepted",
       "sendFailed": "Sending failed; try again later",
+      "sendFailedReason": "Sending failed: {{reason}}",
+      "stateConflict": "The draft was changed elsewhere; your current content has been saved over it",
+      "stateConflictFailed": "The draft's server state was out of date and the retry did not save either: use 'Save draft' to try again",
+      "draftNotCreated": "The server returned no draft id, so nothing was saved (autosaving again would create a duplicate draft): please try again",
       "noDraftsMailbox": "This account has no Drafts mailbox; ask an administrator to create one before saving drafts",
       "quoteIncluded": "The quote will be sent with this message",
       "quoteExcluded": "Quote removed; it will not be sent",

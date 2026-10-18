@@ -68,7 +68,17 @@
     "toast": {
       "actionFailed": "操作没有成功，请重试",
       "moved": "已移动",
-      "deleted": "已删除"
+      "deleted": "已删除",
+      "movePartial": "{{total}} 封里有 {{failed}} 封没有移动",
+      "moveFailed": "{{total}} 封邮件都没有移动，请重试",
+      "destroyPartial": "{{total}} 封里有 {{failed}} 封没有删除",
+      "destroyFailed": "{{total}} 封邮件都没有删除，请重试",
+      "markPartial": "{{total}} 封里有 {{failed}} 封的标记没有生效",
+      "markFailed": "{{total}} 封邮件的标记没有生效，请重试"
+    },
+    "poll": {
+      "gap": "邮件同步中断，已改为重新加载完整列表",
+      "recovered": "邮件同步已恢复"
     },
     "confirm": {
       "delete": "这些邮件会被永久删除，无法恢复。确定继续？"
@@ -121,6 +131,10 @@
       "noIdentity": "没有找到发件身份，无法发送",
       "sent": "已交给服务器发送",
       "sendFailed": "发送失败，请稍后重试",
+      "sendFailedReason": "发送失败：{{reason}}",
+      "stateConflict": "草稿在别处被改动过，已按你当前的内容重新保存",
+      "stateConflictFailed": "草稿的服务端状态已过期，重试也没能保存：请点「存草稿」再试一次",
+      "draftNotCreated": "服务器没有返回草稿 id，这封其实没保存成功（继续自动保存会多出重复草稿），请重试",
       "noDraftsMailbox": "这个账号没有草稿箱，先让管理员建一个再保存草稿",
       "quoteIncluded": "引用会随这封一起发出",
       "quoteExcluded": "引用已去掉，不会发出去",

@@ -6,6 +6,7 @@
  * · 附件走原生 file input → POST /mail/blob/:accountId 拿 blobId，塞进 bodyStructure 的 parts；
  *   不自己拼 multipart，MIME 由服务端组装。
  * · 草稿自动保存：debounce 900ms + Email/set create/update + ifInState 乐观并发；
+ *   ifInState 冲突（stateMismatch）会丢掉过期 token 并不带 ifInState 重试一次，冲突与失败都要让人看见；
  *   UI 上有 空闲/保存中/已保存/失败可重试 四态。
  * · 发送：Email/set 建 draft → 同一批用 #创建id 引用 → EmailSubmission/set create。
  */
@@ -20,6 +21,7 @@ import { Button } from '@/framework/ui/button'
 import { Input } from '@/framework/ui/input'
 import { cn } from '@/lib/utils'
 import {
+  createdIdOf,
   exceedsAttachmentLimit,
   formatBytes,
   formatFullDate,
@@ -30,11 +32,37 @@ import {
 } from './api'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/framework/ui/select'
 import RecipientsInput from './RecipientsInput'
-import { readCreatedId, saveDraft, sendFromDraft, type DraftPayload } from './jmap'
+import { saveDraft, sendFromDraft, type DraftPayload, type SetResponseLike } from './jmap'
 
 const AUTOSAVE_MS = 900
 
 export type ComposerSaveState = 'idle' | 'saving' | 'saved' | 'error'
+
+/**
+ * ifInState 乐观并发冲突的判定（读码确认过的字符串形态，都走 ApiError.message）：
+ *  · 方法级 problem：`callOne` 抛 `new ApiError(500, problem.type)`，RFC 8620 的类型是
+ *    `urn:ietf:params:jmap:core:stateMismatch`（本地 mock 与 Stalwart 同形，见 mail.mock.ts:579）；
+ *  · 对象级失败：`saveDraft` 把 `setWriteFailed` / `createdIdOf` 的 reason 当 message 抛出，
+ *    reason 取的是 notCreated/notUpdated 里的 `type`，本项目里另一处写法是 `ifInStateMismatch`
+ *    （keywords.test.ts:109）；
+ *  · 代理层原样转发 problem.type，没有改名（`internal/mail` 里搜不到 stateMismatch 的映射表）。
+ * 于是按「包含」宽松匹配这几种拼法（statemismatch / state-mismatch / state_mismatch / ifInState），
+ * 大小写无关；判不出来就当普通失败，宁可多提示一次也不要留过期 token。
+ */
+export function isStateMismatch(e: unknown): boolean {
+  const msg = (e instanceof Error ? e.message : String(e ?? '')).toLowerCase()
+  return (
+    msg.includes('statemismatch') ||
+    msg.includes('state-mismatch') ||
+    msg.includes('state_mismatch') ||
+    msg.includes('ifinstat')
+  )
+}
+
+/** 写草稿的结果：ok=false 一定带可展示的原因；conflicted 表示本次曾丢掉过期 token 重试 */
+type DraftWriteResult =
+  | { ok: true; res: SetResponseLike; emailId: Id | null; conflicted: boolean }
+  | { ok: false; reason: string; conflicted: boolean }
 
 export interface ComposerSeed {
   /** 打开时的初值（回复 / 转发 / 继续编辑草稿都走这里） */
@@ -160,7 +188,7 @@ export function Composer({
   const [saveError, setSaveError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
 
-  /** 已存在的草稿 id 与它的 state（ifInState 乐观并发） */
+  /** 已存在的草稿 id 与它的 state（ifInState 乐观并发；冲突即清零，下一次不带 token 重试） */
   const draftIdRef = useRef<Id | null>(seed.draftEmailId ?? null)
   const stateRef = useRef<string | null>(null)
   const saveTimer = useRef<number | null>(null)
@@ -241,6 +269,36 @@ export function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, accountId])
 
+  /**
+   * 写草稿 + 冲突自愈（自动保存与「发送前先更新草稿」共用同一条路）。
+   *
+   * 之前 mismatch 后 `stateRef.current` 永不清零：每次保存、每次发送都带同一个过期 token，
+   * 用户只能关窗重开。这里一旦确认是 stateMismatch 就把 token 清空并**不带 ifInState 重试一次**
+   * （服务端退化为后写入者胜出），并把 conflicted 透给调用方做可见提示。
+   * 其它失败原因原样带回，绝不在这层吞掉。
+   */
+  const writeDraft = useCallback(async (accId: Id, draft: { createId?: string; updateId?: string; payload: DraftPayload }): Promise<DraftWriteResult> => {
+    let conflicted = false
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const token = attempt === 0 ? stateRef.current : null
+      try {
+        const r = await saveDraft(accId, draft, token)
+        stateRef.current = r.res.newState ?? null
+        return { ok: true, res: r.res, emailId: r.emailId, conflicted }
+      } catch (e) {
+        const reason = e instanceof Error ? e.message : 'jmap/save-failed'
+        if (!isStateMismatch(e)) return { ok: false, reason, conflicted }
+        // 过期 token 留着就是永久卡死：下一次保存/发送还会带同一个值
+        stateRef.current = null
+        conflicted = true
+        if (token) continue // 上一轮带了 token 才值得不带 token 再试一次
+        return { ok: false, reason, conflicted }
+      }
+    }
+    // 到不了这里（两轮都会 return）；留个兜底免得把「未知」当成成功
+    return { ok: false, reason: 'jmap/save-failed', conflicted }
+  }, [])
+
   const doSave = useCallback(
     async (auto: boolean): Promise<Id | null> => {
       if (!accountId) return null
@@ -259,34 +317,48 @@ export function Composer({
       const seq = ++seqRef.current
       setSaveState('saving')
       setSaveError(null)
-      try {
-        const existing = draftIdRef.current
-        // 首次创建用 create + 客户端创建 id；之后一律 update 同一个草稿
-        const createId = existing ? undefined : `draft-${Date.now().toString(36)}`
-        const res = await saveDraft(
-          accountId,
-          existing ? { updateId: existing, payload } : { createId: createId!, payload },
-          stateRef.current,
-        )
-        if (seq !== seqRef.current) return existing
-        const newId = existing ?? readCreatedId(res.res.created?.[createId!]) ?? null
-        if (newId) {
-          draftIdRef.current = newId
-          onDraftChange?.(newId)
-        }
-        stateRef.current = res.res.newState ?? null
-        dirtyRef.current = false
-        setSaveState('saved')
-        return newId
-      } catch (e) {
-        if (seq !== seqRef.current) return draftIdRef.current
+      const existing = draftIdRef.current
+      // 首次创建用 create + 客户端创建 id；之后一律 update 同一个草稿
+      const createId = existing ? undefined : `draft-${Date.now().toString(36)}`
+      const r = await writeDraft(
+        accountId,
+        existing ? { updateId: existing, payload } : { createId: createId!, payload },
+      )
+      if (seq !== seqRef.current) return draftIdRef.current
+      if (!r.ok) {
         setSaveState('error')
-        setSaveError(e instanceof Error ? e.message : 'save/failed')
-        if (!auto) toast.error(t('mail.compose.saveFailed'))
+        setSaveError(r.conflicted ? t('mail.compose.stateConflictFailed') : r.reason)
+        if (r.conflicted) toast.error(t('mail.compose.stateConflictFailed'))
+        else if (!auto) toast.error(t('mail.compose.saveFailed'))
         return draftIdRef.current
       }
+      if (r.conflicted) {
+        // 冲突自愈也必须说清楚：不然「刚才覆盖别人了还是被别人覆盖了」永远无从判断
+        toast.warning(t('mail.compose.stateConflict'))
+        setSaveError(t('mail.compose.stateConflict'))
+      }
+      let newId: Id | null = existing
+      if (!existing) {
+        // 统一走 createdIdOf：既查 notCreated/缺 updated 键，也要求真能抠出 id。
+        // 拿不到 id 就是**没有写入证据**，此时标成 saved，下一次保存会再 create 一封，
+        // 草稿箱里就是 N 份重复草稿。
+        const created = createdIdOf(r.res, createId!)
+        if (!created.ok || !created.id) {
+          stateRef.current = null
+          setSaveState('error')
+          setSaveError(created.reason ?? 'jmap/created-id-missing')
+          toast.error(t('mail.compose.draftNotCreated'))
+          return null
+        }
+        newId = created.id
+        draftIdRef.current = newId
+        onDraftChange?.(newId)
+      }
+      dirtyRef.current = false
+      setSaveState('saved')
+      return newId
     },
-    [accountId, buildPayload, draftsMailboxId, onDraftChange, t],
+    [accountId, buildPayload, draftsMailboxId, onDraftChange, t, writeDraft],
   )
 
   useEffect(() => {
@@ -352,14 +424,30 @@ export function Composer({
     }
     const payload = buildPayload()
     if (!payload) return
+    // 发出去之前把待触发的自动保存取消：否则 900ms 的定时器会在「已发送」之后又把
+    // 这封草稿 create/update 回草稿箱，用户看到的是一封不该存在的重复草稿。
+    if (saveTimer.current) {
+      window.clearTimeout(saveTimer.current)
+      saveTimer.current = null
+    }
     setSending(true)
     try {
       const existing = draftIdRef.current
       if (existing) {
         // 已有草稿：先把它更新成最新内容再提交。更新失败必须**中止发送**：
         // 以前这里 .catch(() => null) 把失败吞掉，结果发出的可能是编辑器里的旧版本，
-        // 而用户看到的仍是「已发送」。
-        await saveDraft(accountId, { updateId: existing, payload }, stateRef.current)
+        // 而用户看到的仍是「已发送」。writeDraft 里已含 stateMismatch 的自愈重试。
+        const pushed = await writeDraft(accountId, { updateId: existing, payload })
+        if (!pushed.ok) {
+          toast.error(
+            pushed.conflicted
+              ? t('mail.compose.stateConflictFailed')
+              : t('mail.compose.sendFailedReason', { reason: pushed.reason }),
+          )
+          setSaveState('error')
+          setSaveError(pushed.conflicted ? t('mail.compose.stateConflictFailed') : pushed.reason)
+          return
+        }
         await sendFromDraft(accountId, { draftEmailId: existing }, identityId, sentMailboxId ?? undefined)
       } else {
         const createId = `send-${Date.now().toString(36)}`
@@ -370,8 +458,16 @@ export function Composer({
       onSettled?.()
       onOpenChange(false)
     } catch (e) {
-      const problem = e as { type?: string; detail?: string; message?: string }
-      toast.error(problem?.detail || problem?.type || t('mail.compose.sendFailed'))
+      // 原因优先：框架的 ApiError extends Error，机器可读原因就在 .message 上（没有 type/detail 字段），
+      // 老写法只读 problem.detail/problem.type 等于任何失败都只剩「请稍后重试」。
+      const reason = e instanceof Error ? e.message : ''
+      if (isStateMismatch(e)) {
+        // 发送路径撞上过期 token 同样要清零，否则下次发送还是同一个值
+        stateRef.current = null
+        toast.error(t('mail.compose.stateConflictFailed'))
+      } else {
+        toast.error(reason ? t('mail.compose.sendFailedReason', { reason }) : t('mail.compose.sendFailed'))
+      }
     } finally {
       setSending(false)
     }
