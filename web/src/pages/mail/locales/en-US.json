@@ -1,5 +1,19 @@
 {
   "mail": {
+    "reason": {
+      "stateMismatch": "This message changed on the server, so the action did not apply: refresh and try again",
+      "unsupportedFilter": "The mail server does not support this filter",
+      "invalidArguments": "The mail server rejected the request arguments",
+      "invalidProperties": "The submitted content contains a field the mail server does not accept",
+      "invalidReference": "The referenced message does not exist (it may have been deleted)",
+      "notFound": "This message is no longer there",
+      "forbidden": "This account cannot perform that action on this mailbox",
+      "serverUnavailable": "The mail server is temporarily unavailable, please try again later",
+      "unknownMethod": "The mail server does not support this operation",
+      "setFailed": "The mail server did not save the change",
+      "other": "The action did not complete ({{reason}})",
+      "unknown": "The action did not complete"
+    },
     "menu": "Mailbox",
     "nav": {
       "mailboxes": "Mail folders"

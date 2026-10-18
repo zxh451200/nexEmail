@@ -68,6 +68,7 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 | 部分成功 | 一次 set 里 create/update/destroy 各自记账：`created.good` + `updated.x` + `notCreated.bad` + `notDestroyed.zzz` 可以同时出现，方法层照旧 ok。`notDestroyed` 是 `{id:{type:"notFound"}}` 对象，不是 id 数组；**乱写的 id 会被服务器改写后回传**（`zzzzzznotexist`→`jzzzznotexist`），所以判定只能按「目标 id 有没有出现在成功键里」，不要拿失败键名去对号 |
 | 创建引用 | `created` 的值是 `{id,threadId,blobId,size}` 对象；`EmailSubmission/set.create.emailId:"#别名"` 可用；但 `Email/set.update` 里用 `#别名` 当键 **不支持**（`notUpdated:{"#n1":{type:"notFound"}}`） |
 | 级联参数 | 引用不存在的对象时**静默忽略**（`onStateChangeDestroyEmail:["坏id"]` 照旧回 `updated` 成功），所以 mock 演成「级联总是成功」是对的。`EmailSubmission/set` 的 `identityId` 无效时失败落在 `notCreated` 里按别名键 |
+| 草稿的 `$draft` 标记 | **把邮件放进 Drafts 邮箱不会让服务器加上 `$draft`**：不带 keywords 建进 `role:drafts` 的邮件，`Email/get` 读回 `keywords:{}`。也就是说草稿身份只由 `mailboxIds` 决定，客户端不写就没人写 |
 | 上游错误详情会回显请求体 | 参数解析失败时上游直接回 HTTP 400 `urn:ietf:params:jmap:error:notRequest`，`detail` 里**原样带上整个请求 JSON**。凭据不在体里（Basic 头由代理注入），而且代理 `forward` 是原样流式转发、不把响应体写进日志（`internal/mail/jmap/handlers.go`），所以这份回显只回到发起者自己手里——但排查时**别把这类响应体贴进工单或日志**，里面是完整的草稿正文 |
 
 **还没验到的**（别再当成已知）：这台实例卡在 bootstrap 模式（`x:Domain/*` 一律 `forbidden: server is in bootstrap mode`），只有一个没有邮件地址的 admin 账号，因此 `Identity/set` 建不出身份（`E-mail address not configured for this account`），**发信后的级联**（`onSuccessUpdateEmail` 把草稿挪出 Drafts）没能在真机上跑通；同时它的搜索索引是坏的（任何 `Email/query` 都回 `serverUnavailable`，日志 `Account ID must be specified before other filters`），所以「`hasKeyword/notKeyword` 的值到底按 `\Seen` 还是 `$seen` 匹配」也只有推断（写侧两种名字落同一个键）没有实测。这两条要在一台**完成初始化、有真实邮箱账号**的 Stalwart 上补。

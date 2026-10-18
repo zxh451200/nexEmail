@@ -7,8 +7,9 @@
  * 三个标签永远不显示，而且 mock 与真后端都不会因此报错。
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { applyKeywords, createdIdOf, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, sessionHasCapability, setWriteFailed, vacationSetOutcome } from './keywords.ts'
+import { applyKeywords, createdIdOf, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, REASON_KEYS, reasonKey, sessionHasCapability, setWriteFailed, vacationSetOutcome } from './keywords.ts'
 
 const idt = (k: string) => k
 
@@ -129,6 +130,49 @@ test('边界：别人的失败不算到我头上，脏数据不放行', () => {
   // 只填空白的 accountId 是脏数据：不能当可用行（否则进页面就是一片 403）
   const dirty = { id: '1', email: 'a@x.test', stalwartAccountId: '   ', provisioned: true, displayName: '', quotaMb: 0, status: '1' }
   assert.equal(firstUsableAccount([dirty]), undefined)
+})
+
+test('JMAP 失败原因要翻成人话，而且翻出来的 key 两份字典里都真的存在', () => {
+  // 界面上原先贴的是机器名（发送失败：invalidResultReference），用户读不懂。
+  const known: Array<[string, string]> = [
+    ['stateMismatch', 'mail.reason.stateMismatch'],
+    ['unsupportedFilter', 'mail.reason.unsupportedFilter'],
+    ['invalidProperties', 'mail.reason.invalidProperties'],
+    ['invalidResultReference', 'mail.reason.invalidReference'],
+    ['notFound', 'mail.reason.notFound'],
+    ['serverUnavailable', 'mail.reason.serverUnavailable'],
+    ['jmap/set-failed', 'mail.reason.setFailed'],
+  ]
+  for (const [reason, key] of known) assert.equal(reasonKey(reason), key, `${reason} 应映射到 ${key}`)
+
+  // 大小写不认就等于白做：真机的 type 是小写开头驼峰，我们自己抛的带 - 和 /
+  assert.equal(reasonKey('StateMismatch'), 'mail.reason.stateMismatch')
+  assert.equal(reasonKey('  notFound  '), 'mail.reason.notFound')
+  // 认不出的必须走 other（它带 {{reason}} 回显，排查线索不丢），空的走 unknown
+  assert.equal(reasonKey('someBrandNewProblem'), 'mail.reason.other')
+  assert.equal(reasonKey(''), 'mail.reason.unknown')
+  assert.equal(reasonKey(null), 'mail.reason.unknown')
+  assert.equal(reasonKey(undefined), 'mail.reason.unknown')
+
+  // 最要紧的一条：映射表里的每个 key 必须在两份字典里都存在。
+  // 少一个 key 的界面表现是「把 key 本身印给用户」，比贴机器名还糟，而 tsc/eslint 一律不会报。
+  const groups = ['zh-CN', 'en-US'].map((lang) => {
+    const doc = JSON.parse(readFileSync(new URL(`./locales/${lang}.json`, import.meta.url), 'utf8')) as Record<string, unknown>
+    const reason = (doc.mail as Record<string, unknown>)?.reason as Record<string, unknown> | undefined
+    assert.ok(reason, `${lang}.json 缺少 mail.reason 组`)
+    return { lang, reason }
+  })
+  const keys = [...new Set([...Object.values(REASON_KEYS), 'mail.reason.other', 'mail.reason.unknown'])]
+  for (const { lang, reason } of groups) {
+    for (const key of keys) {
+      const leaf = key.split('.').slice(2).join('.')
+      const text = reason?.[leaf]
+      assert.equal(typeof text, 'string', `${lang} 缺 mail.reason.${leaf}`)
+      assert.ok((text as string).trim().length > 0, `${lang} 的 mail.reason.${leaf} 是空的`)
+    }
+    // other 必须真的带占位符，否则未知原因会被彻底吞掉
+    assert.ok(String(groups.find((g) => g.lang === lang)?.reason?.other).includes('{{reason}}'), `${lang} 的 other 少了 {{reason}}`)
+  }
 })
 
 test('读侧认服务器实际存的 $seen/$flagged（实测写 \Seen 读回 $seen）', () => {

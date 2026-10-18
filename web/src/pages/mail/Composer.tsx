@@ -25,6 +25,7 @@ import {
   exceedsAttachmentLimit,
   formatBytes,
   formatFullDate,
+  reasonKey,
   uploadBlob as uploadMailBlob,
   type EmailAddress,
   type EmailBodyPart,
@@ -327,7 +328,7 @@ export function Composer({
       if (seq !== seqRef.current) return draftIdRef.current
       if (!r.ok) {
         setSaveState('error')
-        setSaveError(r.conflicted ? t('mail.compose.stateConflictFailed') : r.reason)
+        setSaveError(r.conflicted ? t('mail.compose.stateConflictFailed') : t(reasonKey(r.reason), { reason: r.reason }))
         if (r.conflicted) toast.error(t('mail.compose.stateConflictFailed'))
         else if (!auto) toast.error(t('mail.compose.saveFailed'))
         return draftIdRef.current
@@ -346,7 +347,7 @@ export function Composer({
         if (!created.ok || !created.id) {
           stateRef.current = null
           setSaveState('error')
-          setSaveError(created.reason ?? 'jmap/created-id-missing')
+          setSaveError(t(reasonKey(created.reason ?? 'jmap/created-id-missing'), { reason: created.reason ?? '' }))
           toast.error(t('mail.compose.draftNotCreated'))
           return null
         }
@@ -442,10 +443,10 @@ export function Composer({
           toast.error(
             pushed.conflicted
               ? t('mail.compose.stateConflictFailed')
-              : t('mail.compose.sendFailedReason', { reason: pushed.reason }),
+              : t('mail.compose.sendFailedReason', { reason: t(reasonKey(pushed.reason), { reason: pushed.reason }) }),
           )
           setSaveState('error')
-          setSaveError(pushed.conflicted ? t('mail.compose.stateConflictFailed') : pushed.reason)
+          setSaveError(pushed.conflicted ? t('mail.compose.stateConflictFailed') : t(reasonKey(pushed.reason), { reason: pushed.reason }))
           return
         }
         await sendFromDraft(accountId, { draftEmailId: existing }, identityId, sentMailboxId ?? undefined)
@@ -466,7 +467,7 @@ export function Composer({
         stateRef.current = null
         toast.error(t('mail.compose.stateConflictFailed'))
       } else {
-        toast.error(reason ? t('mail.compose.sendFailedReason', { reason }) : t('mail.compose.sendFailed'))
+        toast.error(reason ? t('mail.compose.sendFailedReason', { reason: t(reasonKey(reason), { reason }) }) : t('mail.compose.sendFailed'))
       }
     } finally {
       setSending(false)

@@ -89,6 +89,38 @@ export function firstUsableAccount(list: MailAccountItem[] | undefined): MailAcc
 }
 
 /**
+ * 把 JMAP 的 problem type（以及我们自己抛的 `jmap/*` token）换成能上界面的文案 key。
+ *
+ * 这些地方原本是直接把机器名贴到用户脸上的：`发送失败：invalidResultReference`、
+ * `unsupportedFilter`——用户读不懂，也没有一条能对照到「到底哪一步没成」。
+ * 认不出的仍然带原文回显（`mail.reason.other` 的 `{{reason}}`），排查时不丢线索。
+ * 比较一律小写：JMAP 的 type 是小写开头驼峰，而我们抛的 token 里混着 `-` 和 `/`。
+ */
+/** 映射表本身对外可见：字典覆盖闸要按它逐项核对，手写一遍就等于没有闸。 */
+export const REASON_KEYS: Record<string, string> = {
+  statemismatch: 'mail.reason.stateMismatch',
+  cannotcalculatechanges: 'mail.reason.stateMismatch',
+  unsupportedfilter: 'mail.reason.unsupportedFilter',
+  invalidarguments: 'mail.reason.invalidArguments',
+  invalidproperties: 'mail.reason.invalidProperties',
+  invalidresultreference: 'mail.reason.invalidReference',
+  notfound: 'mail.reason.notFound',
+  forbidden: 'mail.reason.forbidden',
+  serverunavailable: 'mail.reason.serverUnavailable',
+  unknownmethod: 'mail.reason.unknownMethod',
+  'jmap/set-failed': 'mail.reason.setFailed',
+  'jmap/created-id-missing': 'mail.reason.setFailed',
+  'jmap/save-failed': 'mail.reason.setFailed',
+  'jmap/problem': 'mail.reason.unknown',
+}
+
+export function reasonKey(reason: unknown): string {
+  const raw = typeof reason === 'string' ? reason.trim() : ''
+  if (!raw) return 'mail.reason.unknown'
+  return REASON_KEYS[raw.toLowerCase()] ?? 'mail.reason.other'
+}
+
+/**
  * 服务端是否真的 advertise 某个 JMAP 能力。
  * 能力名要**精确匹配**（`urn:ietf:params:jmap:vacationresponse` 这类），
  * 大小写按 JMAP 的 URI 规则原样比较，不做前缀判断——前缀会把

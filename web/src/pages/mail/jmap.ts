@@ -429,7 +429,17 @@ export async function saveDraft(
 ): Promise<{ res: SetResponseLike; emailId: Id | null }> {
   const body: Record<string, unknown> = {}
   if (draft.createId) body.create = { [draft.createId]: buildDraftCreate(draft.payload) }
-  if (draft.updateId) body.update = { [draft.updateId]: buildDraftCreate(draft.payload) }
+  if (draft.updateId) {
+    // 更新草稿时**不发 keywords**。实测 Stalwart 对 keywords 是整体替换，而 create 用的底表是
+    // `{'\Seen':false}`：回复/转发草稿带着 `\Answered`（或 `\Forwarded`）建出来之后，
+    // 第一次自动保存就会把它抹掉——用户以为「这封我回过了」的标记没了，而且没有任何报错。
+    // （另外实测确认：把邮件放进 Drafts 邮箱**不会**让服务器自己加上 `$draft`，
+    //  所以草稿归属只靠 mailboxIds，这里省略 keywords 不会动到它。）
+    // JMAP 的 update 是**按属性**生效的，省略这个属性才等于「不动它的关键字」。
+    const patch = buildDraftCreate(draft.payload)
+    delete patch.keywords
+    body.update = { [draft.updateId]: patch }
+  }
   if (ifInState) body.ifInState = ifInState
   const res = await callOne<SetResponseLike>(accountId, 'Email/set', body)
   // 方法 ok 不代表草稿写进去了：失败在 notCreated/notUpdated 里。

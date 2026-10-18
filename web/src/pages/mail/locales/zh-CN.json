@@ -1,5 +1,19 @@
 {
   "mail": {
+    "reason": {
+      "stateMismatch": "这封邮件在服务端已经被改动过，这次操作没有生效：请刷新后重试",
+      "unsupportedFilter": "这个筛选条件邮件服务器不支持",
+      "invalidArguments": "请求的参数邮件服务器不接受",
+      "invalidProperties": "提交的内容里有邮件服务器不接受的字段",
+      "invalidReference": "要引用的邮件不存在（可能已经被删除）",
+      "notFound": "这封邮件已经不在了",
+      "forbidden": "当前账号不能这样操作这个邮箱",
+      "serverUnavailable": "邮件服务器暂时不可用，请稍后再试",
+      "unknownMethod": "邮件服务器不支持这个操作",
+      "setFailed": "邮件服务器没有写入成功",
+      "other": "操作没有成功（{{reason}}）",
+      "unknown": "操作没有成功"
+    },
     "menu": "邮箱",
     "nav": {
       "mailboxes": "邮箱文件夹"
