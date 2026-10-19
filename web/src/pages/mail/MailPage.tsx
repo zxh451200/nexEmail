@@ -218,6 +218,18 @@ export default function MailPage() {
     void qc.invalidateQueries({ queryKey: ['mail', 'list', accountId] })
   }, [qc, accountId, mailboxId, setOpenEmailId, setMailboxId])
 
+  // 外部删掉了当前正在看的文件夹：列表再拿这个 id 去查只会永远空着。
+  // 等邮箱列表落定后再判，避免首帧（列表还是空）就把用户挑的夹清掉。
+  useEffect(() => {
+    if (!mailboxId || mailboxesQ.isLoading || mailboxes.length === 0) return
+    if (!mailboxes.some((mb) => mb.id === mailboxId)) {
+      setMailboxId(null)
+      setSelected([])
+      setOpenEmailId(null)
+      setPage(1)
+    }
+  }, [mailboxId, mailboxes, mailboxesQ.isLoading, setMailboxId, setOpenEmailId])
+
   const byId = useMemo(() => new Map(mailboxes.map((mb) => [mb.id, mb])), [mailboxes])
   const roleOf = useCallback(
     (role: string) => mailboxes.find((mb) => (mb.role ?? '').toLowerCase() === role) ?? null,
@@ -408,6 +420,8 @@ export default function MailPage() {
           return
         }
         if (changesFound(e)) await refresh()
+        // 邮件没变、但文件夹变了（别的标签页/后台建了或删了文件夹）：只刷侧栏，不动列表
+        if (changesFound(m)) void qc.invalidateQueries({ queryKey: ['mail', 'mailboxes', accountId] })
       } catch {
         if (!alive) return
         // 失败必须把 state 退回 null，让下一轮做全量：留着旧 state 就是每 45s 撞同一堵墙，
@@ -690,8 +704,8 @@ export default function MailPage() {
   ]
 
   const chips: Array<{ key: string; label: string; on: boolean; toggle: () => void }> = [
-    { key: 'unread', label: t('mail.filter.unread'), on: filters.unreadOnly, toggle: () => setFilters((f) => ({ ...f, unreadOnly: !f.unreadOnly })) },
-    { key: 'attach', label: t('mail.filter.attachment'), on: filters.hasAttachment, toggle: () => setFilters((f) => ({ ...f, hasAttachment: !f.hasAttachment })) },
+    { key: 'unread', label: t('mail.filter.unread'), on: filters.unreadOnly, toggle: () => { setFilters((f) => ({ ...f, unreadOnly: !f.unreadOnly })); setPage(1) } },
+    { key: 'attach', label: t('mail.filter.attachment'), on: filters.hasAttachment, toggle: () => { setFilters((f) => ({ ...f, hasAttachment: !f.hasAttachment })); setPage(1) } },
   ]
 
   const listNode = (
@@ -735,7 +749,7 @@ export default function MailPage() {
           value={draftFilters.before ? draftFilters.before.slice(0, 10) : ''}
           onChange={(e) => setDraftFilters((d) => ({ ...d, before: e.target.value ? new Date(`${e.target.value}T23:59:59`).toISOString() : '' }))}
         />
-        <Button type="button" variant="outline" onClick={() => setFilters(draftFilters)}>
+        <Button type="button" variant="outline" onClick={() => { setFilters(draftFilters); setPage(1) }}>
           <Search className="me-2 h-4 w-4" aria-hidden="true" />
           {t('common.search')}
         </Button>
