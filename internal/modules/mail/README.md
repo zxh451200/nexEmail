@@ -100,6 +100,13 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 
 **闸门现状与跑法**：`internal/mail/jmap/spike_test.go` 的 A9（正文读写 + preview + 关键字匹配拼写）与 A10（发信链路 + 级联被拒 + 投递状态）已经是**硬断言**，不再是 `t.Skipf`。A1–A8 覆盖 position/calculateTotal 类型、筛选条件名白名单、关键字整表不变式、`Email/set.mailboxIds` 移动、方法层 `stateMismatch`、一次 set 四类键并存、`created` 对象/`updated` null、`Email/set` 级联静默忽略。
 
+真机上还有两条同组环境变量的闸，跑法一样、缺变量就显式 skip：
+
+| 闸 | 它管的事 | 为什么单独一份 |
+|---|---|---|
+| `internal/mail/jmap/live_proxy_test.go` | **我们自己的代理**在真实上游前是否成立：session 三个模板改写成站内相对路径、`subParts` 载荷建出正文、**部件 blobId 能穿过 `/mail/blob/...` 下载回来且 Content-Type 透传**、附件上传/下载逐字节相同、`parts:` 那种被静默忽略的形状代理不替它圆场、`x:` 与 PushSubscription 在真实路由上仍 403、别人的 accountId/blob 一律 403、提交→搬草稿→读投递状态整条过代理、任何响应里都不出现邮箱口令 | 阅读区改成按部件取正文之后，这条通路是**新增依赖**；spike 打的是上游、handlers_test 打的是假上游，两边都覆盖不到「过真代理」这一段 |
+| `web/src/pages/mail/stalwart-shapes.test.ts` | 用**客户端真发出去的那份载荷**（直接 import `draft.ts`）打真实例：正文落库、部件可下载、`bodyValues` 恒空、`preview` 有值、编辑走 create+destroy 重建、提交不带级联字段 | 测试自己搭载荷照不出客户端自己的写法——`parts:`、`onSuccess*`、内容 update 这三个把功能整片弄坏的缺陷，全是这条测法查出来的，spike 当时全绿 |
+
 ```
 NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CRED=<地址:口令> \
   go test ./internal/mail/jmap/ -run TestSpike -v
@@ -107,7 +114,7 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 
 `NEXADMIN_MAIL_URL` 是**不含 `/jmap/` 的 base**（测试自己拼 `SessionPath`，多写一段会得到 404）。A10 还要额外给 `NEXADMIN_MAIL_SPIKE_SEND=1` 才跑——它会真的投递一封邮件（收件人用本域一定不存在的本地部分，只产生退信），没给就显式 SKIP 并写明「跳过 ≠ 通过」；没配那三个环境变量时整条 spike 干净跳过。纪律不变：**不许**因为"环境不行"就把断言降级成 `t.Logf` 或删掉——那等于把已知风险伪装成已验证；环境确实不具备时只允许显式 SKIP，且文案要带上本机判定值。
 
-顺带记着当年为什么补不上（免得有人以为再试一次本地重启就行）：这台 Windows 单机上能玩管理面对象的只有 **recovery mode**（`STALWART_RECOVERY_MODE=true` + `STALWART_RECOVERY_ADMIN=<用户:口令>` + 自己的端口），而数据面**只在正常模式下确认过可用**（recovery mode 里两轮观测互相矛盾，别依赖它跑 `/jmap/session`/`Email/get`）；切回正常模式时 HTTP 监听又钉死在 **8080**（`STALWART_*` 改不动，要改得用 `x:NetworkListener/set` 改 store 里的配置再重启）。正常模式那台实例最后就是把监听留在 8080 跑起来的，取证跑完后由主线程收尾清理。
+顺带记着当年为什么补不上（免得有人以为再试一次本地重启就行）：这台 Windows 单机上能玩管理面对象的只有 **recovery mode**（`STALWART_RECOVERY_MODE=true` + `STALWART_RECOVERY_ADMIN=<用户:口令>` + `STALWART_RECOVERY_MODE_PORT=18081`）。**2026-10-19 更正一条我自己写保守了的结论**：recovery mode 不只供管理面，**它也供正常数据面**——`/jmap/session`、`Mailbox/get`、`Email/set`、blob 上传/下载全部在 18081 上跑通（先前「两轮观测互相矛盾」是被一台 bootstrap 实例的假象带偏的）。意义很实际：**复验这些闸不必去抢本机钉死的 8080**（正常模式的 HTTP 监听 `STALWART_*` 改不动，只能 `x:NetworkListener/set` 改 store 再重启），把 `NEXADMIN_MAIL_URL` 指到 recovery 端口就能跑，8080 留给开发机上本来就在跑的后台。
 
 运行期可调项走「参数管理」（表 `sys_config`，改完即生效，无需重启）：
 
