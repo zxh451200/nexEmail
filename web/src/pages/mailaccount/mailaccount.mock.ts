@@ -7,38 +7,40 @@ import type {
   ProvisionResult,
 } from './api'
 import {
-  BAD_REQUEST_MSG,
-  NOT_CONFIGURED_MSG,
-  NOT_FOUND_MSG,
-  PROVISION_ALREADY_MSG,
-  PROVISION_NO_DOMAIN_MSG,
-  PASSWORD_REVOKE_DENIED_MSG,
+  ALIAS_TAKEN_PROBLEM,
+  ALREADY_PROVISIONED_PROBLEM,
+  BAD_REQUEST_PROBLEM,
+  NOT_CONFIGURED_PROBLEM,
+  NOT_FOUND_PROBLEM,
+  PROVISION_NO_DOMAIN_PROBLEM,
+  REVOKE_DENIED_PROBLEM,
+  type BackendProblem,
   aliasProblem,
   domainOf,
-  localizeProblemMsg,
+  formatMessage,
   mailboxPassword,
   normalizeForm,
   orDefaultLabel,
   parseQueryId,
   parseSnowflake,
   passwordIssueProblem,
-  upstreamMsg,
+  upstreamProblem,
 } from './contract'
 
 /**
  * 这份 mock 是 internal/modules/mailaccount 的第二份契约实现：
  * 路径/方法对齐 module.go 的 Register，参数与响应字段对齐 dto.go + handler.go，
- * 拒绝的口径（400 / 404 / 409 / 503）与文案对齐 service.go / password.go / alias.go / provision.go / gateway.go。
- * 判定一律走 ./contract.ts，不要在这里另写一套规则。
+ * 拒绝的口径（400 / 404 / 409 / 503）与 **i18n key** 对齐 service.go / password.go / alias.go / provision.go / gateway.go。
+ * 判定一律走 ./contract.ts，不要在这里另写一套规则，也不要在这里写死句子。
  */
 
 /**
- * 后端按 Accept-Language 本地化没有 WithMsg 的那两类错误（core/response/errors.go message()）。
+ * 后端按 Accept-Language 本地化每条拒绝（core/i18n/i18n.go 的 T，非 en 走默认语言）。
  * mock adapter 只把 Authorization 头交给 handler（framework/request/mock.ts，框架区不可改），
  * 所以这里读同一个来源：framework/request/http.ts 就是用 nex-lang 去设那个头的。
  */
-function problem(code: number, msg: string): never {
-  mockError(code, localizeProblemMsg(msg, localStorage.getItem('nex-lang') ?? ''))
+function problem(p: BackendProblem): never {
+  mockError(p.code, formatMessage(p.key, localStorage.getItem('nex-lang') ?? '', p.args ?? []))
 }
 
 const T = '2025-03-01T10:00:00.000Z'
@@ -150,7 +152,7 @@ let items: Mailaccount[] = [
 
 const UNCONFIGURED_ID = '1880000000000000005'
 const UPSTREAM_DOWN_ID = '1880000000000000006'
-const UPSTREAM_DOWN_MSG = upstreamMsg('Put User/set credentials：上游无响应（管理面请求超时）')
+const UPSTREAM_DOWN_PROBLEM = upstreamProblem('Put User/set credentials：上游无响应（管理面请求超时）')
 
 /**
  * 口令台账：account id → 行。行里绝不放明文（明文只在轮换响应里出现一次）。
@@ -185,12 +187,12 @@ let passwords: MailaccountPassword[] = [
   },
 ]
 
-const find = (id: string) => items.find((x) => x.id === id) ?? problem(404, NOT_FOUND_MSG)
+const find = (id: string) => items.find((x) => x.id === id) ?? problem(NOT_FOUND_PROBLEM)
 
 /** 路径上的 :id / :pid / :aid 都过 paramID：不合法是 400，不是 404（handler.go:18）。 */
 const pathId = (raw: string) => {
   const id = parseSnowflake(raw)
-  if (id === null) problem(400, BAD_REQUEST_MSG)
+  if (id === null) problem(BAD_REQUEST_PROBLEM)
   return id
 }
 
@@ -227,7 +229,7 @@ defineMock([
       // ?userId=0 查的就是「没关联用户」的那几行，别演成 400。
       if (query.userId !== undefined && query.userId !== '') {
         const uid = parseQueryId(query.userId)
-        if (uid === null) problem(400, BAD_REQUEST_MSG) // idgen.Parse 失败 → 400
+        if (uid === null) problem(BAD_REQUEST_PROBLEM) // idgen.Parse 失败 → 400
         rows = rows.filter((x) => x.userId === uid)
       }
       rows.sort(order)
@@ -243,7 +245,7 @@ defineMock([
     url: '/mailaccounts',
     handler: ({ body }) => {
       const r = normalizeForm(body)
-      if (r.code) problem(r.code, r.msg ?? BAD_REQUEST_MSG)
+      if (r.code) problem({ code: r.code, key: r.key ?? BAD_REQUEST_PROBLEM.key })
       const f = r.form as NonNullable<typeof r.form>
       const now = new Date().toISOString()
       // 响应只可能带 View 的那 11 个字段：凭据列与 Stalwart 侧状态都不由表单控制（service.go:64）
@@ -274,10 +276,10 @@ defineMock([
       const ids: string[] = []
       for (const s of raw) {
         const id = parseQueryId(s) // 批量删除走 idgen.Parse 口径：0 与负数合法
-        if (id === null) problem(400, BAD_REQUEST_MSG)
+        if (id === null) problem(BAD_REQUEST_PROBLEM)
         ids.push(id)
       }
-      if (ids.length === 0) problem(400, BAD_REQUEST_MSG)
+      if (ids.length === 0) problem(BAD_REQUEST_PROBLEM)
       items = items.filter((x) => !ids.includes(x.id))
       passwords = passwords.filter((x) => !ids.includes(x.accountId))
       aliases = aliases.filter((x) => !ids.includes(x.accountId))
@@ -291,7 +293,7 @@ defineMock([
     handler: ({ params, body }) => {
       const cur = find(pathId(params.id))
       const r = normalizeForm(body)
-      if (r.code) problem(r.code, r.msg ?? BAD_REQUEST_MSG)
+      if (r.code) problem({ code: r.code, key: r.key ?? BAD_REQUEST_PROBLEM.key })
       const f = r.form as NonNullable<typeof r.form>
       // 与后端一致：PUT 收的是整份 Form（email 是 binding:"required"），
       // 只发 {status} 这种补丁式请求真机上是 400，别在 mock 里演成成功。
@@ -303,7 +305,7 @@ defineMock([
       if (statusChanged && cur.id === UPSTREAM_DOWN_ID) {
         // service.go:155：本地已经存了，推上游失败才回错——所以行保留新状态，响应仍是 503。
         // 未开通 / 未配置这套部署里 pushPrincipal 直接 errNotProvisioned → 静默成功（isNotProvisioned 吞掉）。
-        problem(503, UPSTREAM_DOWN_MSG)
+        problem(UPSTREAM_DOWN_PROBLEM)
       }
       return next
     },
@@ -328,10 +330,10 @@ defineMock([
     handler: ({ params }): ProvisionResult => {
       const cur = find(pathId(params.id))
       // 判定顺序照 provision.go：已开通 409 → 缺域名 400 → 网关不可用 503
-      if (cur.provisioned) problem(409, PROVISION_ALREADY_MSG)
-      if (!domainOf(cur.email)) problem(400, PROVISION_NO_DOMAIN_MSG)
-      if (cur.id === UNCONFIGURED_ID) problem(503, NOT_CONFIGURED_MSG)
-      if (cur.id === UPSTREAM_DOWN_ID) problem(503, UPSTREAM_DOWN_MSG)
+      if (cur.provisioned) problem(ALREADY_PROVISIONED_PROBLEM)
+      if (!domainOf(cur.email)) problem(PROVISION_NO_DOMAIN_PROBLEM)
+      if (cur.id === UNCONFIGURED_ID) problem(NOT_CONFIGURED_PROBLEM)
+      if (cur.id === UPSTREAM_DOWN_ID) problem(UPSTREAM_DOWN_PROBLEM)
       const now = new Date().toISOString()
       const next: Mailaccount = { ...cur, ...provisionPatch(cur.id.slice(-1)), updatedAt: now }
       items = items.map((x) => (x.id === cur.id ? next : x))
@@ -360,9 +362,9 @@ defineMock([
       const cur = find(pathId(params.id))
       // 顺序照 password.go：未开通 409 → 已停用 409 → 网关 503 → expireDays>0 409
       const r = passwordIssueProblem(body, { provisioned: cur.provisioned, status: cur.status })
-      if (r) problem(r.code, r.msg)
-      if (cur.id === UNCONFIGURED_ID) problem(503, NOT_CONFIGURED_MSG)
-      if (cur.id === UPSTREAM_DOWN_ID) problem(503, UPSTREAM_DOWN_MSG)
+      if (r) problem(r)
+      if (cur.id === UNCONFIGURED_ID) problem(NOT_CONFIGURED_PROBLEM)
+      if (cur.id === UPSTREAM_DOWN_ID) problem(UPSTREAM_DOWN_PROBLEM)
       const f = (body ?? {}) as { label?: unknown }
       const now = new Date().toISOString()
       const row: MailaccountPassword = {
@@ -393,7 +395,7 @@ defineMock([
       pathId(params.pid) // pid 也要过 paramID：handler.go:179 对不合法的那一段同样回 400
       // 恒 409（password.go:114）：社区版没有可单独吊销的第二把口令。
       // 要停止访问走「重置口令」或「停用邮箱」（停用＝清空上游凭据，邮箱与邮件保留、不删号）。
-      problem(409, PASSWORD_REVOKE_DENIED_MSG)
+      problem(REVOKE_DENIED_PROBLEM)
     },
   },
 
@@ -418,13 +420,13 @@ defineMock([
       const cur = find(pathId(params.id))
       const raw = (body as { alias?: unknown } | null)?.alias
       const r = aliasProblem(raw, { provisioned: cur.provisioned, primaryEmail: cur.email })
-      if (r.code) problem(r.code, r.msg)
+      if (r.code) problem(r)
       const alias = r.alias as string
       // 唯一约束落在 (tenant_id, alias)：整个租户内占用即冲突，不只是本账号
-      if (aliases.some((x) => x.alias === alias)) problem(409, '该别名已被占用')
+      if (aliases.some((x) => x.alias === alias)) problem(ALIAS_TAKEN_PROBLEM)
       // 先推上游，推失败就不落台账
-      if (cur.id === UNCONFIGURED_ID) problem(503, NOT_CONFIGURED_MSG)
-      if (cur.id === UPSTREAM_DOWN_ID) problem(503, UPSTREAM_DOWN_MSG)
+      if (cur.id === UNCONFIGURED_ID) problem(NOT_CONFIGURED_PROBLEM)
+      if (cur.id === UPSTREAM_DOWN_ID) problem(UPSTREAM_DOWN_PROBLEM)
       const row: AliasRow = { id: genId(), accountId: cur.id, alias }
       aliases = [...aliases, row]
       return { id: row.id, alias: row.alias }
@@ -437,9 +439,9 @@ defineMock([
       const cur = find(pathId(params.id))
       const aid = pathId(params.aid)
       const row = aliases.find((x) => x.id === aid && x.accountId === cur.id)
-      if (!row) problem(404, NOT_FOUND_MSG) // DeleteAlias 先按 (id, account_id) 取行，取不到就是 404
-      if (cur.id === UNCONFIGURED_ID) problem(503, NOT_CONFIGURED_MSG)
-      if (cur.id === UPSTREAM_DOWN_ID) problem(503, UPSTREAM_DOWN_MSG)
+      if (!row) problem(NOT_FOUND_PROBLEM) // DeleteAlias 先按 (id, account_id) 取行，取不到就是 404
+      if (cur.id === UNCONFIGURED_ID) problem(NOT_CONFIGURED_PROBLEM)
+      if (cur.id === UPSTREAM_DOWN_ID) problem(UPSTREAM_DOWN_PROBLEM)
       aliases = aliases.filter((x) => x.id !== row.id)
       return { deleted: true }
     },

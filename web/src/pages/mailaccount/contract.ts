@@ -4,46 +4,125 @@
  * 存在理由：mock 是这份契约的第二份实现，它必须逐条对上 Go 那边，
  * 而不是自己演一套后端不认的规则（webmail 那批「mock 全绿、接真机就坏」就是这么来的）。
  * 每条上方都标了对应的后端位置；后端改了规则这里就要改。
+ * 拒绝一律以 { code, key } 的形式给出（见下方 KEY_MESSAGES 的说明），用例比的是 key 而不是句子。
  * 运行用例：cd web && node --test src/pages/mailaccount/
  */
 
 /**
- * core/i18n/locales/{zh-CN,en-US}.yaml 里 error.* 的原文。
- * 后端对没有 WithMsg 的错误会按 Accept-Language 本地化（handler.go 的 response.BadRequest("error.bad_request")
- * 与 response.NotFound("error.not_found") 就是这种），所以 mock 也必须跟着请求语言走。
+ * 后端拒绝的**唯一镜像**：每条拒绝只剩 key，文本按请求语言现取。
+ *
+ * 为什么不再是中文常量：后端原来把拒绝原因硬码成中文（response.Conflict("error.conflict")
+ * .WithMsg("…")），英文会话的管理员看到的是一句中文。现在每条拒绝一个 i18n key，
+ * 文案住在 config/locales/{zh-CN,en-US}.yaml 的 error: 段；WithMsg 已废弃，
+ * response.Error 在没有 Msg 时直接回 key 本身（core/response/errors.go）。
+ * 于是 mock 要演的不再是「某句中文」，而是「同一个 key + 同一个状态码 + 同一个先后顺序」，
+ * 文本由 keyMessage 按 Accept-Language 现取——与后端 i18n.T 同口径（非 en 走默认语言，查不到 key 就回 key）。
+ *
+ * 这张表与两份 YAML、后端源码是否对得上，由 contract.test.ts 的 parity 闸当场核对；
+ * 清单只从 YAML 与镜像表两边各取一次，测试里没有第三份手抄名单。
  */
-const KEY_MESSAGES: Record<string, { zh: string; en: string }> = {
+export const KEY_MESSAGES: Record<string, { zh: string; en: string }> = {
+  // 框架通用两条：原文来自 core/i18n/locales/{zh-CN,en-US}.yaml（框架区，只读）。
   'error.bad_request': { zh: '请求参数不正确', en: 'Invalid request parameters' },
   'error.not_found': { zh: '资源不存在', en: 'Resource not found' },
+  // 邮箱两个模块（internal/modules/mailaccount + maildomain）的专属拒绝，逐字照抄 config/locales。
+  'error.alias_empty': { zh: '别名不能为空', en: 'The alias cannot be empty' },
+  'error.alias_too_long': { zh: '别名过长（最多 255 字符）', en: 'The alias is too long (max 255 characters)' },
+  'error.alias_not_email': { zh: '别名必须是完整邮箱地址', en: 'The alias must be a complete email address' },
+  'error.alias_add_unprovisioned': { zh: '账号尚未开通，无法添加别名', en: 'This account has no mailbox yet, so an alias cannot be added' },
+  'error.alias_same_as_primary': { zh: '别名与主地址相同', en: 'The alias is the same as the primary address' },
+  'error.alias_same_domain': { zh: '别名必须与邮箱同域', en: 'The alias must be in the same domain as the mailbox' },
+  'error.alias_taken': { zh: '该别名已被占用', en: 'That alias is already taken' },
+  'error.alias_sync_unprovisioned': { zh: '账号尚未开通，无法同步别名', en: 'This account has no mailbox yet, so aliases cannot be synced' },
+  'error.mail_access_denied': { zh: '邮箱不存在、不属于当前用户或已停用', en: 'The mailbox does not exist, does not belong to this user, or is disabled' },
+  'error.credential_unavailable': { zh: '无法取回该邮箱的当前口令，请重新开通或重置口令', en: 'The current password of this mailbox cannot be retrieved; provision or reset it first' },
+  'error.gateway_missing': { zh: '邮件服务未接入：缺少 Stalwart 管理面客户端', en: 'Mail service is not wired up: the Stalwart management client is missing' },
+  'error.mail_not_configured': { zh: '邮件服务未配置：请设置 NEXADMIN_MAIL_URL，并至少配一组管理面凭据（NEXADMIN_MAIL_ADMIN_KEY，或社区版可用的 NEXADMIN_MAIL_ADMIN_USER / NEXADMIN_MAIL_ADMIN_PASSWORD）', en: 'Mail service is not configured: set NEXADMIN_MAIL_URL and at least one management credential (NEXADMIN_MAIL_ADMIN_KEY, or the community-edition NEXADMIN_MAIL_ADMIN_USER / NEXADMIN_MAIL_ADMIN_PASSWORD)' },
+  'error.upstream_failed': { zh: '邮件服务返回错误：%s', en: 'The mail service returned an error: %s' },
+  'error.password_unprovisioned': { zh: '邮箱尚未开通，无法重置口令', en: 'This mailbox has no account provisioned yet, so its password cannot be reset' },
+  'error.password_disabled': { zh: '邮箱已停用，先启用再重置口令', en: 'This mailbox is disabled; enable it before resetting its password' },
+  'error.expire_days_unsupported': { zh: '邮件服务不会强制执行口令过期时间（实测设为已过期仍能登录），因此不支持按天数过期；要停止访问请重置口令或停用该邮箱', en: 'The mail server does not enforce password expiry (a password already set to expire still signs in, verified), so expiry by number of days is not supported; to cut access, reset the password or disable this mailbox' },
+  'error.second_password_unsupported': { zh: '当前邮件服务每个邮箱只支持一把口令，无法单独吊销；要停止访问请重置口令或停用该邮箱', en: 'This mail server supports only one password per mailbox, so it cannot be revoked separately; to cut access, reset the password or disable the mailbox' },
+  'error.sync_target_bad': { zh: '同步日志的 target 不是合法账号 ID', en: 'The sync log target is not a valid account ID' },
+  'error.unavailable': { zh: '邮箱服务暂时不可用，请稍后再试', en: 'Mail service is temporarily unavailable, please try again later' },
+  'error.already_provisioned': { zh: '该邮箱已开通；要更换口令请用「重置邮箱口令」', en: 'This mailbox is already provisioned; to change the password use "Reset mailbox password"' },
+  'error.provision_domain_missing': { zh: 'email 缺少域名部分，无法开通', en: 'email has no domain part, so the mailbox cannot be provisioned' },
+  'error.last_sync_bad': { zh: '同步时间格式不正确', en: 'The last sync time is malformed' },
+  'error.email_format': { zh: 'email 必须形如 local@domain', en: 'email must look like local@domain' },
+  'error.domain_invalid_check': { zh: '域名无效，无法体检：%s', en: 'The domain is invalid, so the health check cannot run: %s' },
 }
 
-/** 纯函数只回中文那一份（便于断言）；mock 在出口处按请求语言换成后端真正会回的那句。 */
-export const NOT_FOUND_MSG = KEY_MESSAGES['error.not_found'].zh
-export const BAD_REQUEST_MSG = KEY_MESSAGES['error.bad_request'].zh
+/** 镜像表覆盖到的 key（parity 闸取这一份，与 YAML、后端源码另取的两份比对）。 */
+export function mirroredKeys(): string[] {
+  return Object.keys(KEY_MESSAGES)
+}
 
-/** keyMessage 按 Accept-Language 取后端文案；非 en 一律走中文（与后端 fallback 行为一致）。 */
+/**
+ * keyMessage 按 Accept-Language 取后端文案；非 en 一律走中文（与后端 fallback 行为一致）。
+ * 表里没有的 key 原样返回——后端 i18n.T 查不到 key 时回的就是 key 本身，这里不粉饰。
+ */
 export function keyMessage(key: string, acceptLanguage: string | undefined): string {
   const entry = KEY_MESSAGES[key]
   if (!entry) return key
   return String(acceptLanguage ?? '').toLowerCase().startsWith('en') ? entry.en : entry.zh
 }
 
-/** 把纯函数产出的中文 msg 换成这个请求语言下后端会回的那句。 */
-export function localizeProblemMsg(msg: string, acceptLanguage: string | undefined): string {
-  if (msg === BAD_REQUEST_MSG) return keyMessage('error.bad_request', acceptLanguage)
-  if (msg === NOT_FOUND_MSG) return keyMessage('error.not_found', acceptLanguage)
-  return msg
+/**
+ * formatMessage 按请求语言取文案，再把 %s 依位置填上。
+ * 框架的位置参数就是 fmt.Sprintf（core/i18n/i18n.go:97），不是 {{var}}，
+ * 所以带 %s 的那两条（upstream_failed / domain_invalid_check）保留占位符在这里自己填。
+ */
+export function formatMessage(key: string, acceptLanguage: string | undefined, args: ReadonlyArray<string> = []): string {
+  const text = keyMessage(key, acceptLanguage)
+  if (args.length === 0) return text
+  let i = 0
+  return text.replace(/%s/g, () => (i < args.length ? args[i++] : '%s'))
 }
 
 /**
- * gateway.go:54 的 NotConfiguredMsg 原文（部署级没配 NEXADMIN_MAIL_URL / 管理面凭据时的 503）。
- * mock 用它，是为了让「邮件服务未配置」这句在 mock 与真机上完全一致。
+ * BackendProblem 是「后端此刻会回的那一次拒绝」：状态码 + i18n key（+ %s 的位置参数）。
+ * 纯函数只回这个，文本留给出口——同一种失败在 mock 与真机上必须同一个 key、同一个状态码。
  */
-export const NOT_CONFIGURED_MSG =
-  '邮件服务未配置：请设置 NEXADMIN_MAIL_URL，并至少配一组管理面凭据（NEXADMIN_MAIL_ADMIN_KEY，或社区版可用的 NEXADMIN_MAIL_ADMIN_USER / NEXADMIN_MAIL_ADMIN_PASSWORD）'
+export interface BackendProblem {
+  code: number
+  key: string
+  args?: string[]
+}
 
-/** gateway.go:148 的 upstreamErr：上游非 2xx 一律 503，文案以「邮件服务返回错误：」开头。 */
-export const upstreamMsg = (detail: string) => `邮件服务返回错误：${detail}`
+/** 通用两条：binding/类型失败与查不到行（handler.go 全程用这两个 key，没有 WithMsg）。 */
+export const BAD_REQUEST_PROBLEM: BackendProblem = { code: 400, key: 'error.bad_request' }
+export const NOT_FOUND_PROBLEM: BackendProblem = { code: 404, key: 'error.not_found' }
+
+/**
+ * 网关没就绪的两种 503：
+ * gateway.go 的 s.gw == nil（管理面客户端没注入）与 cfg 没 Ready（部署级没配 URL/凭据）。
+ */
+export const GATEWAY_MISSING_PROBLEM: BackendProblem = { code: 503, key: 'error.gateway_missing' }
+export const NOT_CONFIGURED_PROBLEM: BackendProblem = { code: 503, key: 'error.mail_not_configured' }
+
+/** gateway.go:148 upstreamErr：上游非 2xx 一律 503，detail 是已打码的上游错误文本。 */
+export const upstreamProblem = (detail: string): BackendProblem => ({
+  code: 503,
+  key: 'error.upstream_failed',
+  args: [detail],
+})
+
+/** alias.go:96 / :112：唯一约束落在 (tenant_id, alias)，占用即 409。 */
+export const ALIAS_TAKEN_PROBLEM: BackendProblem = { code: 409, key: 'error.alias_taken' }
+
+/** password.go:115 恒 409：社区版每个邮箱只有一把口令，没有可单独吊销的第二把。 */
+export const REVOKE_DENIED_PROBLEM: BackendProblem = { code: 409, key: 'error.second_password_unsupported' }
+
+/** provision.go:108 / :112：已开通再点开通 = 409；地址没有域名部分 = 400。 */
+export const ALREADY_PROVISIONED_PROBLEM: BackendProblem = { code: 409, key: 'error.already_provisioned' }
+export const PROVISION_NO_DOMAIN_PROBLEM: BackendProblem = { code: 400, key: 'error.provision_domain_missing' }
+
+/** maildomain service.go:252：normalizeDomain 之后域名为空 → 400，原因文本进 %s。 */
+export const domainInvalidCheckProblem = (detail: string): BackendProblem => ({
+  code: 400,
+  key: 'error.domain_invalid_check',
+  args: [detail],
+})
 
 /**
  * idgen.Parse + handler.go:18 paramID：TrimSpace 后是能被 int64 吃下的十进制数，且不为 0。
@@ -167,40 +246,42 @@ export function jsonId(raw: unknown): { ok: boolean; value: string } {
 }
 
 /**
- * 表单归一化 + 后端会给出的第一处拒绝。返回 error 时 mock 必须原样回那条 400，
+ * 表单归一化 + 后端会给出的第一处拒绝。返回 error 时 mock 必须原样回那个状态码与那个 key，
  * 绝不像以前那样「参数不对也照样存」。
  * 顺序照 handler：先 BindJSON（JSON 类型 + binding 规则：email 必填、四个 max=255、int 字段），
  * 再 service.go 的形状校验（lastSyncAt 解析、email 形如 local@domain）。
  */
-export function normalizeForm(f: MailaccountFormInput | null | undefined): { form?: NormalizedForm; code?: number; msg?: string } {
+export function normalizeForm(
+  f: MailaccountFormInput | null | undefined,
+): { form?: NormalizedForm; code?: number; key?: string } {
   const body = (f ?? {}) as MailaccountFormInput
   // ShouldBindJSON 阶段：类型不对直接 400，Go 不会帮你把 true 当字符串用。
   // JSON 的 null 例外：encoding/json 会把 null 解成零值（"" 与 0），不算类型错误。
-  if (body.email !== undefined && body.email !== null && typeof body.email !== 'string') return { code: 400, msg: BAD_REQUEST_MSG }
+  if (body.email !== undefined && body.email !== null && typeof body.email !== 'string') return { code: 400, key: BAD_REQUEST_PROBLEM.key }
   if (body.displayName !== undefined && body.displayName !== null && typeof body.displayName !== 'string') {
-    return { code: 400, msg: BAD_REQUEST_MSG }
+    return { code: 400, key: BAD_REQUEST_PROBLEM.key }
   }
-  if (body.status !== undefined && body.status !== null && typeof body.status !== 'string') return { code: 400, msg: BAD_REQUEST_MSG }
+  if (body.status !== undefined && body.status !== null && typeof body.status !== 'string') return { code: 400, key: BAD_REQUEST_PROBLEM.key }
   if (body.lastSyncAt !== undefined && body.lastSyncAt !== null && typeof body.lastSyncAt !== 'string') {
-    return { code: 400, msg: BAD_REQUEST_MSG }
+    return { code: 400, key: BAD_REQUEST_PROBLEM.key }
   }
   if (body.quotaMb !== undefined && body.quotaMb !== null && (typeof body.quotaMb !== 'number' || !Number.isInteger(body.quotaMb))) {
-    return { code: 400, msg: BAD_REQUEST_MSG }
+    return { code: 400, key: BAD_REQUEST_PROBLEM.key }
   }
   const uid = jsonId(body.userId)
-  if (!uid.ok) return { code: 400, msg: BAD_REQUEST_MSG }
+  if (!uid.ok) return { code: 400, key: BAD_REQUEST_PROBLEM.key }
 
   const email = String(body.email ?? '').toLowerCase().trim()
   const displayName = String(body.displayName ?? '').trim()
   const status = String(body.status ?? '').trim()
-  if (!email) return { code: 400, msg: BAD_REQUEST_MSG } // binding:"required" → Gin 报错，不带 WithMsg
+  if (!email) return { code: 400, key: BAD_REQUEST_PROBLEM.key } // binding:"required" → Gin 报错，只有 key
   // binding:"max=255" 看的是**原始** JSON 值的长度，不是小写去空格之后的
   if (String(body.email ?? '').length > 255 || String(body.displayName ?? '').length > 255 || String(body.status ?? '').length > 255) {
-    return { code: 400, msg: BAD_REQUEST_MSG }
+    return { code: 400, key: BAD_REQUEST_PROBLEM.key }
   }
   const timeStr = typeof body.lastSyncAt === 'string' ? body.lastSyncAt : null
-  if (!parseBackendTime(timeStr)) return { code: 400, msg: 'invalid lastSyncAt' } // service.go:71 badReq
-  if (!domainOf(email)) return { code: 400, msg: 'email 必须形如 local@domain' } // service.go:141
+  if (!parseBackendTime(timeStr)) return { code: 400, key: 'error.last_sync_bad' } // service.go:75
+  if (!domainOf(email)) return { code: 400, key: 'error.email_format' } // service.go:144
   return {
     form: {
       email,
@@ -222,37 +303,19 @@ export function normalizeForm(f: MailaccountFormInput | null | undefined): { for
 export function aliasProblem(
   rawAlias: unknown,
   opts: { provisioned: boolean; primaryEmail: string },
-): { code: number; msg: string; alias?: string } {
+): { code: number; key: string; alias?: string } {
   const raw = String(rawAlias ?? '')
-  if (raw === '') return { code: 400, msg: BAD_REQUEST_MSG } // binding:"required"
-  if (raw.length > 255) return { code: 400, msg: BAD_REQUEST_MSG } // binding:"max=255"：走不到 normalizeAlias 那句「过长」
+  if (raw === '') return { code: 400, key: BAD_REQUEST_PROBLEM.key } // binding:"required"
+  if (raw.length > 255) return { code: 400, key: BAD_REQUEST_PROBLEM.key } // binding:"max=255"：走不到 normalizeAlias 那句「过长」
   const a = raw.toLowerCase().trim()
-  if (a === '') return { code: 400, msg: '别名不能为空' }
-  if (a.length > 255) return { code: 400, msg: '别名过长（最多 255 字符）' }
-  if (!domainOf(a)) return { code: 400, msg: '别名必须是完整邮箱地址' }
-  if (!opts.provisioned) return { code: 400, msg: '账号尚未开通，无法添加别名' }
-  if (a === opts.primaryEmail.toLowerCase()) return { code: 400, msg: '别名与主地址相同' }
-  if (domainOf(a) !== domainOf(opts.primaryEmail)) return { code: 400, msg: '别名必须与邮箱同域' }
-  return { code: 0, msg: '', alias: a }
+  if (a === '') return { code: 400, key: 'error.alias_empty' }
+  if (a.length > 255) return { code: 400, key: 'error.alias_too_long' }
+  if (!domainOf(a)) return { code: 400, key: 'error.alias_not_email' }
+  if (!opts.provisioned) return { code: 400, key: 'error.alias_add_unprovisioned' }
+  if (a === opts.primaryEmail.toLowerCase()) return { code: 400, key: 'error.alias_same_as_primary' }
+  if (domainOf(a) !== domainOf(opts.primaryEmail)) return { code: 400, key: 'error.alias_same_domain' }
+  return { code: 0, key: '', alias: a }
 }
-
-/** password.go:57 拒绝按天数过期的原文（mock 必须演成拒绝，不能演成成功）。 */
-export const PASSWORD_EXPIRE_REJECTED_MSG =
-  '邮件服务不会强制执行口令过期时间（实测设为已过期仍能登录），因此不支持按天数过期；要停止访问请重置口令或停用该邮箱'
-
-/** password.go:44 / :47 的两句拒绝。 */
-export const PASSWORD_NOT_PROVISIONED_MSG = '邮箱尚未开通，无法重置口令'
-export const PASSWORD_DISABLED_MSG = '邮箱已停用，先启用再重置口令'
-
-/** password.go:115 恒 409 的原文：社区版没有可单独吊销的第二把口令。 */
-export const PASSWORD_REVOKE_DENIED_MSG =
-  '当前邮件服务每个邮箱只支持一把口令，无法单独吊销；要停止访问请重置口令或停用该邮箱'
-
-/** provision.go:108 已开通时再点开通的 409 原文。 */
-export const PROVISION_ALREADY_MSG = '该邮箱已开通；要更换口令请用「重置邮箱口令」'
-
-/** provision.go:112 域名缺失的 400 原文。 */
-export const PROVISION_NO_DOMAIN_MSG = 'email 缺少域名部分，无法开通'
 
 /**
  * dto.go:65 PasswordForm 的 binding（label max=255、expireDays 0..3650）+
@@ -262,18 +325,18 @@ export const PROVISION_NO_DOMAIN_MSG = 'email 缺少域名部分，无法开通'
 export function passwordIssueProblem(
   body: unknown,
   account: { provisioned: boolean; status: string },
-): { code: number; msg: string } | null {
+): BackendProblem | null {
   const f = (body ?? {}) as { label?: unknown; expireDays?: unknown }
-  if (f.label !== undefined && f.label !== null && typeof f.label !== 'string') return { code: 400, msg: BAD_REQUEST_MSG }
-  if (typeof f.label === 'string' && f.label.length > 255) return { code: 400, msg: BAD_REQUEST_MSG }
+  if (f.label !== undefined && f.label !== null && typeof f.label !== 'string') return { code: 400, key: BAD_REQUEST_PROBLEM.key }
+  if (typeof f.label === 'string' && f.label.length > 255) return { code: 400, key: BAD_REQUEST_PROBLEM.key }
   if (f.expireDays !== undefined && f.expireDays !== null && (typeof f.expireDays !== 'number' || !Number.isInteger(f.expireDays))) {
-    return { code: 400, msg: BAD_REQUEST_MSG }
+    return { code: 400, key: BAD_REQUEST_PROBLEM.key }
   }
   const expire = Number(f.expireDays ?? 0)
-  if (expire < 0 || expire > 3650) return { code: 400, msg: BAD_REQUEST_MSG } // binding:"min=0,max=3650"
-  if (!account.provisioned) return { code: 409, msg: PASSWORD_NOT_PROVISIONED_MSG }
-  if (!isEnabled(account.status)) return { code: 409, msg: PASSWORD_DISABLED_MSG }
-  if (expire > 0) return { code: 409, msg: PASSWORD_EXPIRE_REJECTED_MSG }
+  if (expire < 0 || expire > 3650) return { code: 400, key: BAD_REQUEST_PROBLEM.key } // binding:"min=0,max=3650"
+  if (!account.provisioned) return { code: 409, key: 'error.password_unprovisioned' }
+  if (!isEnabled(account.status)) return { code: 409, key: 'error.password_disabled' }
+  if (expire > 0) return { code: 409, key: 'error.expire_days_unsupported' }
   return null
 }
 

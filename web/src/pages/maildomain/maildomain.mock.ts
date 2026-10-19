@@ -1,5 +1,13 @@
 import { defineMock, genId, mockError } from '@/framework/request/mock'
-import { parseQueryId, parseSnowflake } from '../mailaccount/contract'
+import {
+  BAD_REQUEST_PROBLEM,
+  type BackendProblem,
+  NOT_FOUND_PROBLEM,
+  domainInvalidCheckProblem,
+  formatMessage,
+  parseQueryId,
+  parseSnowflake,
+} from '../mailaccount/contract'
 import type { Maildomain, MaildomainForm } from './api'
 import type { MaildomainCheckItem } from './checkResult'
 
@@ -8,21 +16,19 @@ import type { MaildomainCheckItem } from './checkResult'
  * 路径与方法对齐 module.go 的 Register；字段对齐 dto.go 的 View/Form；
  * 体检项的键名、项数与顺序对齐 dnscheck/check.go 的 Item 与 run()。
  *
- * ID 的口径两个后台页共用同一份实现（../mailaccount/contract）：
- * 路由段走 paramID（0 也算非法 → 400），查询参数与批量 ids 走 idgen.Parse（0 合法）。
+ * ID 的口径与「拒绝 = 状态码 + i18n key + 按请求语言取文案」这套镜像，两个后台页共用同一份实现
+ * （../mailaccount/contract）：路由段走 paramID（0 也算非法 → 400），查询参数与批量 ids 走 idgen.Parse（0 合法）。
  */
 
-const NOT_FOUND_MSG = '资源不存在'
-const BAD_REQUEST_MSG = '请求参数不正确'
-
-function problem(code: number, msg: string): never {
-  mockError(code, msg)
+/** 出口按 Accept-Language 现取文案；mock adapter 只透传 Authorization，所以语言读 nex-lang（同 http.ts）。 */
+function problem(p: BackendProblem): never {
+  mockError(p.code, formatMessage(p.key, localStorage.getItem('nex-lang') ?? '', p.args ?? []))
 }
 
 /** 与 handler.go:18 paramID 同口径：不合法的 :id 段是 400，不是 404。 */
 function pathId(raw: string): string {
   const id = parseSnowflake(raw)
-  if (id === null) problem(400, BAD_REQUEST_MSG)
+  if (id === null) problem(BAD_REQUEST_PROBLEM)
   return id
 }
 
@@ -62,21 +68,21 @@ let items: Maildomain[] = [
   },
 ]
 
-const find = (id: string) => items.find((x) => x.id === id) ?? problem(404, NOT_FOUND_MSG)
+const find = (id: string) => items.find((x) => x.id === id) ?? problem(NOT_FOUND_PROBLEM)
 const order = (a: Maildomain, b: Maildomain) => b.id.localeCompare(a.id)
 
 /** Form 只有这三个字段（dto.go:24）；checkedAt / checkResult 不在表单里，由体检接口写。 */
-function normalizeForm(body: unknown): { form: MaildomainForm } | { code: number; msg: string } {
+function normalizeForm(body: unknown): { form?: MaildomainForm; code?: number; key?: string } {
   const f = (body ?? {}) as Record<string, unknown>
   for (const key of ['domain', 'dkimSelector', 'remark']) {
     const v = f[key]
-    if (v !== undefined && v !== null && typeof v !== 'string') return { code: 400, msg: BAD_REQUEST_MSG }
-    if (typeof v === 'string' && v.length > 255) return { code: 400, msg: BAD_REQUEST_MSG } // binding:"max=255"
+    if (v !== undefined && v !== null && typeof v !== 'string') return { code: 400, key: BAD_REQUEST_PROBLEM.key }
+    if (typeof v === 'string' && v.length > 255) return { code: 400, key: BAD_REQUEST_PROBLEM.key } // binding:"max=255"
   }
   const domain = String(f.domain ?? '').trim()
   const dkimSelector = String(f.dkimSelector ?? '').trim()
   const remark = f.remark === undefined || f.remark === null ? '' : String(f.remark)
-  if (domain === '') return { code: 400, msg: BAD_REQUEST_MSG } // binding:"required"
+  if (domain === '') return { code: 400, key: BAD_REQUEST_PROBLEM.key } // binding:"required"
   // service.go:155 apply：domain 与 dkimSelector 只 TrimSpace，**不**小写；remark 原样存
   return { form: { domain, dkimSelector, remark } }
 }
@@ -214,10 +220,17 @@ items[0].checkResult = JSON.stringify(runCheck(items[0]))
 
 /** mock 侧的固定窗口计数：只为让「连点重新体检」撞到与真机同样的 429（module.go:72 checkLim，5 次/分钟）。 */
 const checkHits: number[] = []
+/**
+ * 限流这条**不走 key**：core/middleware/ratelimit.go:181 用的是
+ * `response.New(429, "error.too_many_requests").WithMsg("请求过于频繁，请稍后再试")`，
+ * WithMsg 顶掉 i18n ⇒ 后端在任何语言下都回这句中文（框架区，改不了也不该改），
+ * 所以镜像照抄这句才叫对上；哪天框架换成 key，这里再跟着走 formatMessage。
+ */
+const RATE_LIMITED_MSG = '请求过于频繁，请稍后再试'
 function throttleCheck(): void {
   const now = Date.now()
   while (checkHits.length && now - checkHits[0] > 60_000) checkHits.shift()
-  if (checkHits.length >= 5) problem(429, '请求过于频繁，请稍后再试')
+  if (checkHits.length >= 5) mockError(429, RATE_LIMITED_MSG)
   checkHits.push(now)
 }
 
@@ -244,10 +257,17 @@ defineMock([
     url: '/maildomains',
     handler: ({ body }) => {
       const r = normalizeForm(body)
-      if ('code' in r) problem(r.code, r.msg)
+      if (r.code) problem({ code: r.code, key: r.key ?? BAD_REQUEST_PROBLEM.key })
       const now = new Date().toISOString()
       // 新建行还没体检过：checked_at 是 NULL、check_result 是空串（模型零值）
-      const row: Maildomain = { id: genId(), ...r.form, createdAt: now, updatedAt: now, checkedAt: null, checkResult: '' }
+      const row: Maildomain = {
+        id: genId(),
+        ...(r.form as MaildomainForm),
+        createdAt: now,
+        updatedAt: now,
+        checkedAt: null,
+        checkResult: '',
+      }
       items = [...items, row]
       return row
     },
@@ -258,9 +278,9 @@ defineMock([
     handler: ({ params, body }) => {
       const cur = find(pathId(params.id))
       const r = normalizeForm(body)
-      if ('code' in r) problem(r.code, r.msg)
+      if (r.code) problem({ code: r.code, key: r.key ?? BAD_REQUEST_PROBLEM.key })
       // 表单只可能改这三列；checkedAt / checkResult 由体检接口写，PUT 不会把它们清掉
-      const next: Maildomain = { ...cur, ...r.form, id: cur.id, updatedAt: new Date().toISOString() }
+      const next: Maildomain = { ...cur, ...(r.form as MaildomainForm), id: cur.id, updatedAt: new Date().toISOString() }
       items = items.map((x) => (x.id === cur.id ? next : x))
       return next
     },
@@ -283,10 +303,10 @@ defineMock([
       const ids: string[] = []
       for (const s of raw) {
         const id = parseQueryId(s)
-        if (id === null) problem(400, BAD_REQUEST_MSG)
+        if (id === null) problem(BAD_REQUEST_PROBLEM)
         ids.push(id)
       }
-      if (ids.length === 0) problem(400, BAD_REQUEST_MSG)
+      if (ids.length === 0) problem(BAD_REQUEST_PROBLEM)
       items = items.filter((x) => !ids.includes(x.id))
       return null
     },
@@ -300,7 +320,8 @@ defineMock([
       // 中间件顺序是 Perm → 限流 → 审计 → handler，所以 429 排在 404 之前
       throttleCheck()
       const cur = find(pathId(params.id))
-      if (normalizeDomain(cur.domain) === '') problem(400, '域名无效，无法体检：dnscheck: 域名为空') // service.go:252
+      // service.go:252：normalize() 之后域名为空 → 400，原因进 error.domain_invalid_check 的 %s
+      if (normalizeDomain(cur.domain) === '') problem(domainInvalidCheckProblem('dnscheck: 域名为空'))
       const checked = runCheck(cur)
       const now = new Date().toISOString()
       // 后端把 checked_at / check_result 写回该行再返回，所以这里同样两处都要更新

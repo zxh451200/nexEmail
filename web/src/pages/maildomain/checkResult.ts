@@ -1,6 +1,11 @@
 /**
  * 体检结果的读取侧（纯函数，可被 node --test 跑到）。
  *
+ * 这里只解析后端落库的体检项，不持有任何拒绝文案：本页的拒绝（error.bad_request、
+ * error.not_found、error.domain_invalid_check …）与 mailaccount 共用同一份 key 镜像
+ * （../mailaccount/contract.ts 的 KEY_MESSAGES），文本按 Accept-Language 现取，
+ * 由 contract.test.ts 的 parity 闸对着 config/locales/*.yaml 与后端源码当场核对。
+ *
  * 唯一权威是 internal/mail/dnscheck/check.go：后端把 `json.Marshal([]dnscheck.Item)` 原样存进
  * maildomain.check_result，所以落库的一定是**裸数组**，元素只有
  * `{kind, host, expect, found(bool), records(string[]，可能为 null), hint}` 这六个键；
