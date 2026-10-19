@@ -1,10 +1,10 @@
 /**
  * 阅读区：一封邮件的完整呈现（头部、正文安全渲染、附件、回复/转发）。
  *
- * 引用文本从这里取：textHtml 优先、回落 textPlain（都来自 Email/get 的 bodyValues），
- * 交给 Composer 拼引用块 —— 不在这里做 MIME。
+ * 引用文本从这里取：html 部件优先、回落纯文本部件，交给 Composer 拼引用块 —— 不在这里做 MIME。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, Download, File, Forward, MailOpen, MailX, Paperclip, Reply, Star, CornerDownRight } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -29,6 +29,7 @@ import {
 } from './api'
 import { MailHtmlView } from './MailHtmlView'
 import { ThreadCollapse } from './ThreadCollapse'
+import { fetchEmailBody } from './jmap'
 
 export interface ReaderViewProps {
   email: Email | null
@@ -50,15 +51,19 @@ export interface ReaderViewProps {
   className?: string
 }
 
-/** 从 bodyValues 取正文：textHtml 优先，回落 textPlain */
-export function pickBodyParts(email: Email | null | undefined): { html: string; text: string } {
-  if (!email) return { html: '', text: '' }
-  const values = email.bodyValues ?? {}
-  const htmlPart = email.htmlBody?.[0] ?? undefined
-  const textPart = email.textBody?.[0] ?? undefined
-  const html = htmlPart ? (values[htmlPart.partId ?? '']?.value ?? '') : ''
-  const text = textPart ? (values[textPart.partId ?? '']?.value ?? '') : ''
-  return { html, text }
+/**
+ * 正文是一条异步查询：实测正常模式的 Stalwart `Email/get.bodyValues` 恒为空 map，
+ * 正文只在 `textBody`/`htmlBody` 各部件的 `blobId` 里，要逐个下载（取法见 ./bodies.ts）。
+ * 原来的 `pickBodyParts` 只查 `bodyValues`，所以在任何一台健康服务器上阅读区都是空白。
+ *
+ * 缓存键带上 `size`：草稿每次存盘 size 都会变，只按 id 缓存会让人读到上一版正文。
+ */
+function useEmailBody(accountId: Id | null, email: Email | null) {
+  return useQuery({
+    queryKey: ['mail', 'body', accountId, email?.id, email?.size],
+    enabled: !!accountId && !!email?.id,
+    queryFn: () => fetchEmailBody(accountId!, email as Email),
+  })
 }
 
 /** 内联图片：bodyStructure / textBody / htmlBody 之外的 attachments 里带 cid 的部分 */
@@ -97,7 +102,8 @@ export function ReaderView({
   const { t, i18n } = useTranslation()
   const mocking = useMock
 
-  const body = useMemo(() => pickBodyParts(email), [email])
+  const bodyQ = useEmailBody(accountId, email)
+  const body = useMemo(() => bodyQ.data ?? { html: '', text: '' }, [bodyQ.data])
   const inline = useMemo(() => inlinePartsOf(email), [email])
 
   // 内联图片必须转 data: URL —— sandbox iframe 没有 allow-same-origin，是独立源，
@@ -289,6 +295,17 @@ export function ReaderView({
       ) : null}
 
       <div className="card-edge min-h-0 flex-1 overflow-y-auto rounded-xl border border-border bg-card p-3 md:p-4">
+        {/* 正文是按部件下载的，取不到时必须说清是哪一步没成，不能留一片空白让人以为信本来就没内容 */}
+        {bodyQ.isPending ? (
+          <p role="status" aria-live="polite" className="mb-2 text-xs text-muted-foreground">
+            {t('mail.reader.bodyLoading')}
+          </p>
+        ) : null}
+        {bodyQ.isError ? (
+          <p role="alert" className="mb-2 text-xs text-destructive">
+            {t('mail.reader.bodyFailed')}
+          </p>
+        ) : null}
         <MailHtmlView
           html={body.html}
           text={body.text}

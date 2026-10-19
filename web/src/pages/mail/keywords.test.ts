@@ -289,9 +289,37 @@ test('写关键字必须发完整表：只发改动的那一个键会把它的�
 
 /* ------------------------------ 列表摘要 snippetFrom ------------------------------ */
 
-/** 只有正文部件的回包形状（列表查询走的就是这个，见 jmap.ts 的 EMAIL_LIST_PROPERTIES） */
+/** 只有正文部件的回包形状（给值的服务器与 mock 走这条路；Stalwart 实测 bodyValues 恒空） */
 const textEmail = (value: string) => ({ textBody: [{ partId: 't' }], bodyValues: { t: { partId: 't', value } } }) as never
 const htmlEmail = (value: string) => ({ htmlBody: [{ partId: 'h' }], bodyValues: { h: { partId: 'h', value } } }) as never
+
+test('摘要首选 preview（实测正常模式的 Stalwart 就在默认属性集里回它）', () => {
+  // 真机形状：只有 preview，没有 bodyValues
+  assert.equal(snippetFrom({ preview: '服务器给的前缀' } as never, 80), '服务器给的前缀')
+
+  // preview 与部件同时存在时用 preview：它是服务器已经截好的前缀，不必再解部件
+  const both = {
+    preview: '来自 preview',
+    textBody: [{ partId: 't' }],
+    bodyValues: { t: { partId: 't', value: '来自部件' } },
+  } as never
+  assert.equal(snippetFrom(both, 80), '来自 preview')
+
+  // preview 按原样用：剥标签会把正文里合法的 `<` 吃掉
+  assert.equal(snippetFrom({ preview: '排期 a < b 且 c > d' } as never, 80), '排期 a < b 且 c > d')
+
+  // 空白照样折叠、超长照样截
+  assert.equal(snippetFrom({ preview: '第一行\n  第二行' } as never, 80), '第一行 第二行')
+  assert.equal(snippetFrom({ preview: 'abcdefghij' } as never, 4), 'abcd')
+
+  // preview 是空白 ⇒ 仍然要能退回部件，而不是直接判「没有摘要」
+  const blankPreview = {
+    preview: '   ',
+    textBody: [{ partId: 't' }],
+    bodyValues: { t: { partId: 't', value: '部件兜底' } },
+  } as never
+  assert.equal(snippetFrom(blankPreview, 80), '部件兜底')
+})
 
 test('摘要优先取 textBody 对应部件的值，多行纯文本压成一行', () => {
   const both = {

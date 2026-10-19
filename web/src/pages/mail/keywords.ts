@@ -94,11 +94,17 @@ export function keywordsLabel(keywords: Keywords | undefined, t: (key: string) =
 /**
  * 列表摘要（邮件列表「摘要」列唯一的数据来源）。
  *
- * 为什么必须从正文算：`preview` **不是 JMAP 的 Email 属性**，实测（Stalwart 0.16.26）
- * `Email/get.properties` 里带 `preview` 会被按规范静默忽略——响应里连这个键都没有，
- * 界面上那一列于是永远是空的。规范里唯一能拿到正文前缀的路是**真的请求正文部件**
- * （`textBody` / `htmlBody` + `bodyValues`，配合 `maxBodyValueBytes` 让服务器截断），
- * 见 jmap.ts 的 `EMAIL_LIST_PROPERTIES` 与 `LIST_SNIPPET_BODY_BYTES`。
+ * 首选 `preview`：实测（正常模式 Stalwart 0.16.26）`Email/get` 默认属性集就回这个键，
+ * 值是正文前缀纯文本。此前这里记的是「preview 不是 Email 属性、写了也不返回」，
+ * 那条观测来自一台 bootstrap 中的坏实例（它连 `Email/query` 都只回 serverUnavailable），
+ * 把坏实例的观测当成服务器行为，代价是列表页为拿摘要去请求整页正文部件。
+ * 现在列表只请求 `preview` 一个属性。
+ *
+ * 兜底仍走正文部件（`textBody`/`htmlBody` + `bodyValues`）：给值的服务器与 mock 走这条路。
+ * 注意别指望它在 Stalwart 上有效——实测 `bodyValues` 恒为空 map。
+ *
+ * `preview` 按原样使用，**不剥标签**：规范说它是纯文本，而剥标签会把正文里合法的
+ * `<`（「a < b」）一起吃掉。空白折叠和截断照做。
  *
  * 三条硬约束：
  *  - 只产出**纯文本**。html 兜底走的是「去标签 + 解实体」，绝不把 HTML 字符串交出去，
@@ -119,6 +125,8 @@ export function snippetFrom(email: Email | null | undefined, maxChars: number): 
   // Infinity 则合法地表示「不截」。
   if (!(maxChars > 0)) return ''
   const limit = Math.floor(maxChars)
+  const preview = typeof email.preview === 'string' ? email.preview : ''
+  if (preview.trim()) return clip(collapseSpace(preview), limit)
   const text = firstBodyValue(email.textBody, email.bodyValues)
   if (text) return clip(collapseSpace(text), limit)
   // 只有 html 的邮件（绝大多数营销信）：去掉标签后当前缀

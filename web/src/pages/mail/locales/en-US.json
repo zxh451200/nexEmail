@@ -103,6 +103,8 @@
     },
     "reader": {
       "selectHint": "Pick a message to read",
+      "bodyLoading": "Loading the message body…",
+      "bodyFailed": "Couldn’t load the message body. Open this message again; if it keeps failing, the mail service is unreachable.",
       "htmlTitle": "Message body",
       "emptyBody": "(this message has no body)",
       "attachments": "Attachments",
@@ -148,6 +150,7 @@
       "needRecipient": "Add at least one recipient",
       "noIdentity": "No sending identity found; cannot send",
       "sent": "Submission accepted",
+      "sentButDraftStays": "The message was handed to the server, but this draft wasn’t moved to Sent — it’s still in Drafts, delete it if you don’t need it.",
       "sendFailed": "Sending failed; try again later",
       "sendFailedReason": "Sending failed: {{reason}}",
       "stateConflict": "The draft was changed elsewhere; your current content has been saved over it",

@@ -434,6 +434,7 @@ export function Composer({
     setSending(true)
     try {
       const existing = draftIdRef.current
+      let sent: Awaited<ReturnType<typeof sendFromDraft>> | null = null
       if (existing) {
         // 已有草稿：先把它更新成最新内容再提交。更新失败必须**中止发送**：
         // 以前这里 .catch(() => null) 把失败吞掉，结果发出的可能是编辑器里的旧版本，
@@ -449,13 +450,17 @@ export function Composer({
           setSaveError(pushed.conflicted ? t('mail.compose.stateConflictFailed') : t(reasonKey(pushed.reason), { reason: pushed.reason }))
           return
         }
-        await sendFromDraft(accountId, { draftEmailId: existing }, identityId, sentMailboxId ?? undefined)
+        sent = await sendFromDraft(accountId, { draftEmailId: existing }, identityId, sentMailboxId ?? null)
       } else {
         const createId = `send-${Date.now().toString(36)}`
-        await sendFromDraft(accountId, { createId, payload }, identityId, sentMailboxId ?? undefined)
+        sent = await sendFromDraft(accountId, { createId, payload }, identityId, sentMailboxId ?? null)
       }
       dirtyRef.current = false
-      toast.success(t('mail.compose.sent'))
+      // 信已经出去了，这一点不能因为下一步没成而被含糊掉；但「草稿还躺在草稿箱」是
+      // 用户下一步就会撞上的事（服务器不接受提交级联字段，移动是我们自己补的），
+      // 所以照实说一句，而不是只报成功。
+      if (sent && !sent.movedToSent) toast.warning(t('mail.compose.sentButDraftStays'))
+      else toast.success(t('mail.compose.sent'))
       onSettled?.()
       onOpenChange(false)
     } catch (e) {

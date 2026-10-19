@@ -63,29 +63,39 @@ test('缺省关键字表不能被共享出去（谁改返回值就会污染后�
   assert.deepEqual({ ...kw }, { '\\Seen': false, '\\Flagged': true })
 })
 
-test('正文部件：两个 partId 各自带类型，size 是 UTF-8 字节数不是字符数', () => {
-  const bs = buildDraftCreate(payload()).bodyStructure as { type: string; parts: Array<Record<string, unknown>> }
+test('正文部件写在 subParts 里：写成 parts 会被服务器静默丢弃（实测正文全丢且零报错）', () => {
+  const bs = buildDraftCreate(payload()).bodyStructure as {
+    type: string
+    parts?: unknown
+    subParts: Array<Record<string, unknown>>
+  }
   assert.equal(bs.type, 'multipart/alternative')
-  const ids = bs.parts.map((x) => x.partId)
+  assert.ok(!('parts' in bs), '载荷里不能再出现 parts：那是被静默忽略的字段名')
+  const ids = bs.subParts.map((x) => x.partId)
   assert.deepEqual(ids, ['alt-text', 'alt-html'])
-  const types = bs.parts.map((x) => x.type)
-  assert.deepEqual(types, ['text/plain', 'text/html'])
-  // 「纯文本正文」=5 字符但 15 字节：按字符数算会让服务器拿到错的 length
-  assert.equal(bs.parts[0].size, 15)
-  assert.equal(bs.parts[1].size, new TextEncoder().encode('<p>html 正文</p>').length)
+  assert.deepEqual(bs.subParts.map((x) => x.type), ['text/plain', 'text/html'])
+  // 部件不许写 blobId: <partId>：blobId 指的是 Blob/upload 回来的真 blob，
+  // 引用不存在的 blob 时 create 直接被拒（invalidProperties: bodyStructure/blobId）。
+  for (const part of bs.subParts) {
+    assert.ok(!('blobId' in part), `部件把 partId 当 blob 引用了：${JSON.stringify(part)}`)
+  }
 })
 
-test('带附件时外层换 multipart/mixed，附件与正文分开成组', () => {
+test('带附件时外层换 multipart/mixed，附件与正文分开成组，且附件带 disposition', () => {
   const p = payload({ attachments: [{ blobId: 'blob1', size: 2048, type: 'application/pdf', name: '排期.pdf' }] })
-  const bs = buildDraftCreate(p).bodyStructure as { type: string; parts: Array<Record<string, unknown>> }
+  const bs = buildDraftCreate(p).bodyStructure as { type: string; subParts: Array<Record<string, unknown>> }
   assert.equal(bs.type, 'multipart/mixed')
-  assert.equal(bs.parts.length, 2)
-  const inner = bs.parts[0] as { type: string; parts: Array<Record<string, unknown>> }
+  assert.equal(bs.subParts.length, 2)
+  const inner = bs.subParts[0] as { type: string; parts?: unknown; subParts: Array<Record<string, unknown>> }
   assert.equal(inner.type, 'multipart/alternative')
-  assert.equal(inner.parts.length, 2)
-  const att = bs.parts[1] as Record<string, unknown>
+  assert.ok(!('parts' in inner), '嵌套层同样必须是 subParts')
+  assert.equal(inner.subParts.length, 2)
+  const att = bs.subParts[1] as Record<string, unknown>
   assert.equal(att.blobId, 'blob1')
   assert.equal(att.name, '排期.pdf')
+  // 不写 disposition 时服务器只出 Content-Type; name="…"，没有 Content-Disposition，
+  // 收件端就不把它当附件（实测）。
+  assert.equal(att.disposition, 'attachment')
 })
 
 test('没有的收件人/引用字段不出现在载荷里（发 null 与不发不是一回事）', () => {

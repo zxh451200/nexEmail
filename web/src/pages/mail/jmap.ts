@@ -16,7 +16,8 @@
  */
 import type { Methods, Requests } from 'jmap-jam'
 import { ApiError, http } from '@/framework/request/http'
-import { createdIdOf, setBlobTemplates, setWriteFailed, vacationSetOutcome } from './api'
+import { bodyPartText, createdIdOf, setBlobTemplates, setWriteFailed, vacationSetOutcome } from './api'
+import { resolveBodyTexts, type BodyTexts } from './bodies'
 import type {
   CallResult,
   Email,
@@ -212,24 +213,16 @@ const MAILBOX_PROPS = ['id', 'name', 'parentId', 'role', 'sortOrder', 'totalEmai
 /**
  * 列表行的属性集合。
  *
- * 这里**带着正文三件套**（`textBody` / `htmlBody` / `bodyValues`），是有意付的代价：
- * 摘要只能由正文前缀算出来（keywords.ts 的 `snippetFrom`），而 `preview` 根本不是
- * JMAP 的 Email 属性——实测把它写进 properties 会被按规范静默忽略，响应里没有这个键，
- * 于是「摘要」列永远空白。除了请求正文，规范里没有第二条能拿到前缀的路。
- * 前缀的长度由 `LIST_SNIPPET_BODY_BYTES` 约束，不是把整封邮件拖进列表。
+ * 摘要只要 `preview`：实测（正常模式 Stalwart 0.16.26）默认属性集就回这个键，值是正文前缀
+ * 纯文本，所以列表**不再请求正文部件**。原先这里带着 `textBody/htmlBody/bodyValues` 并显式
+ * 限 `maxBodyValueBytes`，理由是「实测 preview 不返回」——那台实例是 bootstrap 中的坏实例
+ * （`Email/query` 一律 serverUnavailable），观测不成立；而 `bodyValues` 在 Stalwart 上
+ * 恒为空 map，等于付了一页正文请求却什么摘要都拿不到。
+ * 阅读区的正文走另一条路：按部件 blobId 下载，见 ./bodies.ts 与 api.ts 的 `bodyPartText`。
  */
 const EMAIL_LIST_PROPS = [
-  'id', 'threadId', 'subject', 'from', 'to', 'receivedAt', 'sentAt', 'size', 'keywords', 'mailboxIds',
-  'textBody', 'htmlBody', 'bodyValues',
+  'id', 'threadId', 'subject', 'from', 'to', 'receivedAt', 'sentAt', 'size', 'keywords', 'mailboxIds', 'preview',
 ] as const
-/**
- * 列表摘要要的正文前缀上限（**每封邮件、每个正文部件的字节数**，JMAP 的
- * `maxBodyValueBytes` 就是这个语义）。取 240 字节：中文约 80 字、英文约 240 字符，
- * 够填满一行摘要，又让一页 30 封最多带 7.2KB 正文回来。
- * 调用点必须显式传它——这个值一旦依赖默认值，就会退回「读者用的 2MB」那种把整封邮件
- * 塞进列表的写法（默认值见 getEmails）。
- */
-export const LIST_SNIPPET_BODY_BYTES = 240
 const EMAIL_READ_PROPS = [
   'id', 'threadId', 'mailboxIds', 'messageId', 'inReplyTo', 'references',
   'from', 'to', 'cc', 'bcc', 'sender', 'replyTo', 'subject', 'receivedAt', 'sentAt',
@@ -294,8 +287,12 @@ export async function getEmails(
       properties: [...(opts?.properties ?? EMAIL_READ_PROPS)],
       fetchBodyValues: opts?.fetchBodyValues !== false,
       // 以前这里默认 0，而 0 的语义是「每个正文部件最多回 0 字节」——等于一边要求带正文、
-      // 一边把正文清空。读者走的就是这个默认值，所以在任何按规范实现的服务器上都是空白正文。
-      // 上限取 2MB：比代理侧单个附件（25MB）小得多，够用又不会把整封大邮件一次性拖进内存。
+      // 一边把正文清空。
+      // 但要清楚它换来的东西在 Stalwart 上并不存在：实测 `bodyValues` 恒为空 map
+      // （`fetchBodyValues:true` + 1MB 上限、默认属性集、只请求 textBody+bodyValues 三种取法皆然），
+      // 正文只在 `textBody`/`htmlBody` 各部件的 `blobId` 里，得逐个下载（./bodies.ts）。
+      // 这两个参数留着只为兼容会给值的服务器与 mock，读者用的仍是 2MB 上限：
+      // 一旦退回 0，任何按规范实现的服务器都会把正文清空。
       maxBodyValueBytes: opts?.maxBodyValueBytes ?? 2 << 20,
     },
     opts,
@@ -304,6 +301,26 @@ export async function getEmails(
 }
 
 export const EMAIL_LIST_PROPERTIES = EMAIL_LIST_PROPS
+
+/**
+ * 取一封邮件的正文（阅读区与引用块的唯一入口）。
+ *
+ * 为什么不是 `email.bodyValues` 直接给：实测正常模式的 Stalwart `bodyValues` 恒为空 map，
+ * 正文只在 `textBody`/`htmlBody` 各部件的 `blobId` 里，得逐个下载（选择顺序与容错在 ./bodies.ts）。
+ * 传进来的对象可能来自列表（列表属性集里没有正文部件），那就先补齐再取。
+ */
+export async function fetchEmailBody(accountId: Id, email: Email, opts?: { signal?: AbortSignal }): Promise<BodyTexts> {
+  let source = email
+  const hasBody =
+    (source.textBody?.length ?? 0) > 0 ||
+    (source.htmlBody?.length ?? 0) > 0 ||
+    Object.keys(source.bodyValues ?? {}).length > 0
+  if (!hasBody && source.id) {
+    const [full] = await getEmails(accountId, [source.id], opts)
+    if (full) source = full
+  }
+  return resolveBodyTexts(source, (part) => bodyPartText(accountId, part))
+}
 
 /** Thread/get：只给扁平 emailIds（按 receivedAt 排序），建树在 ./threads.ts */
 export async function getThreads(accountId: Id, ids: Id[], opts?: { signal?: AbortSignal }): Promise<Thread[]> {
@@ -425,16 +442,35 @@ export function readCreatedId(value: unknown): Id | null {
   return null
 }
 
+export interface SendResult {
+  submissionId: Id | null
+  /** 被发送那封邮件的真实 id：新建草稿时它是从 `created` 里抠出来的，不是我们写的别名 */
+  emailId: Id | null
+  /** 草稿有没有被挪进已发送。发信成功但移动失败时调用点必须说实话，不能报「已发送」了事 */
+  movedToSent: boolean
+  res: SetResponseLike
+}
+
 /**
- * 发送：同一批次里 Email/set 建 draft → EmailSubmission/set 引用它的 id。
- * 引用用 JMAP 的 creation-id（`#localId`），不自己拼 multipart。
+ * 发送：同一批次里 Email/set 建 draft → EmailSubmission/set 用 creation-id（`#localId`）引用它，
+ * 提交成功后**再单独**把草稿移动进已发送。
+ *
+ * 为什么移动要分两步：实测（正常模式 Stalwart 0.16.26）`EmailSubmission/set.create`
+ * **不接受任何级联字段**——`onSuccessUpdateEmail` 无论键是真实邮件 id、`#` 创建别名、
+ * 数组二元形式、只给 mailboxIds 还是只给 keywords，一律
+ * `notCreated:{"sub":{"type":"invalidProperties","description":"Field could not be set.","properties":["onSuccessUpdateEmail"]}}`，
+ * `onSuccessDestroyEmail` 同样被拒。带着它们发送就是每次都失败。
+ * 而提交之后草稿也不会自己离开 Drafts（实测草稿仍是 `mailboxIds:{Drafts:true}`，
+ * Sent 邮箱 totalEmails 仍是 0），所以只能客户端补一刀。
+ * 第二步用真实 id 而不是 `#别名`：实测 `Email/set.update` 里用创建别名当键会被当
+ * 不存在的对象（`notUpdated:{"#n1":{type:"notFound"}}`）。
  */
 export async function sendFromDraft(
   accountId: Id,
   args: { draftEmailId: Id } | { createId: string; payload: DraftPayload },
   identityId: Id,
-  mailboxIdToRemoveDraft?: Id,
-): Promise<{ submissionId: Id | null; res: SetResponseLike }> {
+  sentMailboxId?: Id | null,
+): Promise<SendResult> {
   const calls: CallSpec[] = []
   let draftRef: string
   if ('draftEmailId' in args) {
@@ -450,9 +486,6 @@ export async function sendFromDraft(
     args: {
       accountId,
       create: { [subCreateId]: { identityId, emailId: draftRef } },
-      ...(mailboxIdToRemoveDraft
-        ? { onSuccessDestroyEmail: [creationRef(subCreateId)], onSuccessUpdateEmail: { [draftRef]: { keywords: { '\\Seen': true }, mailboxIds: { [mailboxIdToRemoveDraft]: true } } } }
-        : {}),
     },
   })
   const res = await call(calls)
@@ -466,7 +499,27 @@ export async function sendFromDraft(
   // （identity 不对、正文超限、队列拒绝……），方法与 HTTP 层都是正常的。
   const okSubmit = createdIdOf(data, subCreateId)
   if (!okSubmit.ok) throw new ApiError(500, okSubmit.reason ?? 'jmap/set-failed', 500)
-  return { submissionId: okSubmit.id ?? null, res: data }
+
+  // 提交成功后把草稿挪进已发送——这一步不能省，也不能塞进上面那一批（见函数头的实测）。
+  // 键必须是**真实邮件 id**：同一批次里刚建的草稿，它的 id 只能从 Email/set 的 created 里拿。
+  const draftData = res.byCallId.draft?.data as SetResponseLike | undefined
+  const emailId = 'draftEmailId' in args
+    ? args.draftEmailId
+    : (draftData ? createdIdOf(draftData, args.createId).id ?? null : null)
+  let movedToSent = false
+  if (sentMailboxId && emailId) {
+    // mailboxIds 是整体替换（实测），所以一次写入就同时做到「离开草稿箱」和「进已发送」。
+    // 移动失败**不算发送失败**：信已经出去了，报成失败会让人重复发送。
+    try {
+      const move = await callOne<SetResponseLike>(accountId, 'Email/set', {
+        update: { [emailId]: { mailboxIds: { [sentMailboxId]: true } } },
+      })
+      movedToSent = !setWriteFailed(move, emailId, 'update').failed
+    } catch {
+      movedToSent = false
+    }
+  }
+  return { submissionId: okSubmit.id ?? null, emailId, movedToSent, res: data }
 }
 
 /* ---------------------------------- Identity ---------------------------------- */

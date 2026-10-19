@@ -43,6 +43,7 @@ import {
   getIdentities,
   CAP_VACATION,
   emailChanges,
+  fetchEmailBody,
   flaggedPatch,
   getMailboxes,
   getEmails,
@@ -52,14 +53,13 @@ import {
   queryEmails,
   seenPatch,
   setEmailKeywords,
-  LIST_SNIPPET_BODY_BYTES,
   POLL_INTERVAL_MS,
   type KeywordsPatch,
   type SetResponseLike,
 } from './jmap'
 import type { ThreadEmailInput, ThreadRow } from './threads'
 import { buildThreadTrees, threadRows } from './threads'
-import ReaderView, { pickBodyParts } from './ReaderView'
+import ReaderView from './ReaderView'
 import Composer, { type ComposerSeed } from './Composer'
 import OooCard from './OooCard'
 
@@ -77,21 +77,20 @@ const EMPTY_FILTERS: Filters = { keyword: '', from: '', unreadOnly: false, hasAt
 const PAGE_SIZE = 30
 
 /**
- * 摘要列的字符上限。正文前缀本身已经被 `LIST_SNIPPET_BODY_BYTES`（240 字节）截过，
- * 这里再按字符收一次：中文约 80 字本来就在上限内，英文能凑 240 个字符、会把一行撑满，
- * 所以这个上限只对拉丁邮件起作用。界面另有 `line-clamp-1` 兜视觉宽度。
+ * 摘要列的字符上限。数据来自服务器给的 `preview`（它自己已经截过前缀），
+ * 这里再按字符收一次保证行宽可控；界面另有 `line-clamp-1` 兜视觉宽度。
  */
 const LIST_SNIPPET_CHARS = 120
 
 /**
- * 移动（`Mailbox/set` 的 `updateEmails`）里到底有哪几封没落进去。
+ * 移动里到底有哪几封没落进去。
  *
- * 这里**不能**直接套 `setWriteFailed(res, emailId, 'update')`：那条路径判的是
- * `Email/set.update` 的扁平形状（顶层键 = 邮件 id）。而 RFC 8621 §5.3 规定走
- * `updateEmails` 时 `updated`/`notUpdated` 的顶层键是**邮箱 id**、邮件 id 在第二层，
- * 上游也允许把 `updated` 回成空对象（mock 与实测都是 `{}`）——按邮件 id 去查顶层
+ * 现在移动只走 `Email/set.update.mailboxIds`（实测 `Mailbox/set` 的三条路全废），
+ * 所以主形状是扁平的：顶层键 = 邮件 id。两层形状（顶层键 = 邮箱 id，邮件 id 在第二层）
+ * 是 `Mailbox/set` 的失败记法，留着兼容只为「万一哪天又走回那条路时不会把每次失败读成成功」。
+ * 上游还允许把 `updated` 回成空对象（mock 与实测都是 `{}`）——按邮件 id 去查顶层
  * 会把每一次成功都读成失败。所以判据只用「notUpdated 里有没有这批邮件」，
- * 两种形状（两层 / 扁平）都兼容，并把失败的封数交回调用点做文案。
+ * 并把失败的封数交回调用点做文案。
  */
 function failedMoveIds(notUpdated: SetLike['notUpdated'], requested: string[]): string[] {
   if (!notUpdated || Object.keys(notUpdated).length === 0) return []
@@ -281,10 +280,9 @@ export default function MailPage() {
   })
 
   /**
-   * 列表行数据：这一处**必须**取正文前缀，因为「摘要」列只能由正文算出来
-   * （`preview` 不是 JMAP 的 Email 属性，实测写了也不返回，见 keywords.ts 的 snippetFrom）。
-   * 上限显式传 `LIST_SNIPPET_BODY_BYTES`：不传就会落到 getEmails 给读者用的 2MB 默认值，
-   * 那等于把整页 30 封的正文全拖进来。
+   * 列表行数据：摘要只要 `preview`（实测正常模式的服务器在默认属性集里就回它，见 keywords.ts）。
+   * 这里显式 `fetchBodyValues: false`：列表不需要正文，而 Stalwart 本来也不给值
+   * （`bodyValues` 恒空），带上去只是白付请求体积。
    */
   const listQ = useQuery({
     queryKey: ['mail', 'list', accountId, queryQ.data?.ids, mailboxId],
@@ -292,8 +290,7 @@ export default function MailPage() {
     queryFn: () =>
       getEmails(accountId!, queryQ.data!.ids, {
         properties: EMAIL_LIST_PROPERTIES,
-        fetchBodyValues: true,
-        maxBodyValueBytes: LIST_SNIPPET_BODY_BYTES,
+        fetchBodyValues: false,
       }),
   })
 
@@ -376,9 +373,9 @@ export default function MailPage() {
     if (missing.length === 0) return
     try {
       // 补行只要「这封存在、它的归属与时间」，不显示摘要列（列表列只读 emailById，
-      // 也就是 listQ 那一批），所以这里**保持不取正文**：`fetchBodyValues:false` 之后
-      // 服务器只回部件不回值，snippetFrom 对这种形状返回空串（有测试盯着）。
-      // 读者侧要正文是另一条路（readQ 用 EMAIL_READ_PROPS）。
+      // 也就是 listQ 那一批），所以这里保持不取正文：`fetchBodyValues:false` 之后
+      // 服务器只回部件不回值（实测 Stalwart 连 `fetchBodyValues:true` 也回空 map），
+      // 摘要走 `EMAIL_LIST_PROPERTIES` 里的 `preview`，正文留给读者侧那条下载路。
       const got = await getEmails(accountId, missing, { properties: EMAIL_LIST_PROPERTIES, fetchBodyValues: false })
       setThreadCache((cache) => {
         const next = { ...cache }
@@ -565,8 +562,17 @@ export default function MailPage() {
     setComposerOpen(true)
   }
 
-  const reply = (email: Email, all: boolean) => {
-    const body = pickBodyParts(email)
+  /**
+   * 引用块要先拿到正文再开撰写框。
+   *
+   * 正文是异步的（实测只能按部件 blobId 下载，见 ReaderView 的 useEmailBody），
+   * 原来这里同步读 `bodyValues` —— 在真机上永远是空，于是每封回复都是「没有引用的回复」，
+   * 用户看不出来，收信人更看不出来。取不到就照常打开撰写框（头部信息还是要有），
+   * 但绝不拿主题或收件人冒充被引用的正文。
+   */
+  const reply = async (email: Email, all: boolean) => {
+    if (!accountId) return
+    const body = await fetchEmailBody(accountId, email).catch(() => ({ html: '', text: '' }))
     const sender = email.from?.[0] ?? null
     const to: Array<{ name?: string | null; email?: string | null }> = all
       ? [...(email.from ?? []), ...(email.to ?? []), ...(email.cc ?? [])].filter((a) => a.email && a.email !== sender?.email)
@@ -590,8 +596,9 @@ export default function MailPage() {
     })
   }
 
-  const forward = (email: Email) => {
-    const body = pickBodyParts(email)
+  const forward = async (email: Email) => {
+    if (!accountId) return
+    const body = await fetchEmailBody(accountId, email).catch(() => ({ html: '', text: '' }))
     startCompose({
       subject: (email.subject ?? '').startsWith('Fwd:') ? email.subject ?? '' : `Fwd: ${email.subject ?? ''}`,
       replyTo: {

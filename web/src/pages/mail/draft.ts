@@ -66,32 +66,44 @@ export function draftUpdatePatch(p: DraftPayload): Record<string, unknown> {
 }
 
 function bodyStructureOf(p: DraftPayload): Record<string, unknown> {
+  // 字段名是 subParts。写成 parts 的话服务器**照单收下但整段忽略**：
+  // 邮件建得出来、size 也有值，导出的 MIME 却只有 boundary 行（正文全丢），
+  // 全程零报错。实测见 internal/mail/jmap/spike_test.go 的 A9。
   return {
     type: p.attachments?.length ? 'multipart/mixed' : 'multipart/alternative',
-    parts: p.attachments?.length
+    subParts: p.attachments?.length
       ? [
-          { type: 'multipart/alternative', parts: partList(p) },
-          ...p.attachments.map((a) => ({ type: a.type, blobId: a.blobId, size: a.size, name: a.name ?? null })),
+          { type: 'multipart/alternative', subParts: partList(p) },
+          ...p.attachments.map((a) => ({
+            type: a.type,
+            blobId: a.blobId,
+            size: a.size,
+            name: a.name ?? null,
+            // 不写这个就只有 `Content-Type: ...; name="x.pdf"`，没有 Content-Disposition，
+            // 收件端的邮件客户端会把它当正文片段而不是附件（实测）。
+            disposition: 'attachment',
+          })),
         ]
       : partList(p),
   }
 }
 
 /**
- * 正文部件清单。
+ * 正文部件清单：`partId` + `type`，正文文本走同请求的 `bodyValues`。
  *
- * 注意 `blobId: <partId>` 这一项**未经真机证实**：唯一可用的探针实例解析链是坏的
- * （任何 Email/get 都读回空正文，三种写法皆然），所以分不清这是 Stalwart 的毛病还是
- * 这个写法本身错。JMAP 规范里 blobId 指的是真 blob，不是 partId——正常服务器上
- * 第一件事就是验它（见 internal/mail/jmap/spike_test.go 的 A9）。改动前请先看那条的判定。
+ * 实测（正常模式 Stalwart 0.16.26）这条路是通的：这样建的邮件，导出的 MIME 里
+ * `text/plain` 与 `text/html` 两段都在，`Email/get` 也能按部件 blobId 取回文本。
+ * 原先这里还写了一个 `blobId: <partId>`——那是把 partId 当 blob 引用，服务器会当成
+ * 不存在的 blob 处理（引用不存在的 blobId 时 create 直接 `invalidProperties:
+ * bodyStructure/blobId` 拒掉）。JMAP 的 blobId 指真 blob，部件文本不属于它，故删。
  */
 function partList(p: DraftPayload): Array<Record<string, unknown>> {
+  // 只给 partId + type。多给一个键都会让**整条 create 被拒**（实测）：
+  // `blobId` 与 `partId` 同时出现 → `Cannot specify both "partId" and "blobId".`；
+  // 带 `size` → `Cannot specify "size" when providing a "partId".`；带 `charset` 同样被拒。
+  // size 由服务器按正文自己算，我们不该报。
   return [
-    { partId: p.textBodyPartId, type: 'text/plain', blobId: p.textBodyPartId, size: byteLength(p.bodyValues[p.textBodyPartId]?.value ?? '') },
-    { partId: p.htmlBodyPartId, type: 'text/html', blobId: p.htmlBodyPartId, size: byteLength(p.bodyValues[p.htmlBodyPartId]?.value ?? '') },
+    { partId: p.textBodyPartId, type: 'text/plain' },
+    { partId: p.htmlBodyPartId, type: 'text/html' },
   ]
-}
-
-function byteLength(s: string): number {
-  return new TextEncoder().encode(s).length
 }

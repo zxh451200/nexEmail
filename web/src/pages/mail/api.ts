@@ -89,6 +89,10 @@ export interface Mailbox {
 export interface EmailBodyPart extends BlobRef {
   partId?: string | null
   subParts?: EmailBodyPart[]
+  /** 实测正常模式的 Stalwart 会在部件上给 charset（"utf-8"），下载解码要用它而不是默认 UTF-8 */
+  charset?: string | null
+  /** "attachment" / "inline"；实测只有 create 时显式写了它，MIME 才有 Content-Disposition */
+  disposition?: string | null
 }
 
 export interface BodyValue {
@@ -122,6 +126,11 @@ export interface Email {
   htmlBody?: EmailBodyPart[]
   attachments?: EmailBodyPart[]
   bodyValues?: Record<string, BodyValue>
+  /**
+   * 实测（正常模式 0.16.26）`Email/get` 默认属性集就回这个键，值是正文前缀纯文本。
+   * 之前记的「服务器不返回 preview」是 bootstrap 坏实例上的观测，已作废。
+   */
+  preview?: string
   headers?: Record<string, string[]>
   [extra: string]: unknown
 }
@@ -342,6 +351,52 @@ export async function attachmentObjectUrl(accountId: Id, blob: { blobId: Id; typ
 
 export function revokeObjectUrl(url: string | null): void {
   if (url && url.startsWith('blob:')) URL.revokeObjectURL(url)
+}
+
+/**
+ * 取正文部件的文本。
+ *
+ * 为什么必须走下载：实测（正常模式 Stalwart 0.16.26）`Email/get` 的 `bodyValues`
+ * **永远是空 map**——`fetchBodyValues:true` 配 1MB 上限、不给 properties 走默认属性集、
+ * 显式只请求 `textBody+bodyValues`，三种取法都拿不到值；而 `textBody`/`htmlBody` 的每个
+ * 部件都带**真 blobId**，`download` 它就是那段正文本体。所以这一条是阅读区与引用块
+ * 唯一的正文通路，`bodyValues` 只能当兼容别的服务器的兜底，不能当主路。
+ */
+export async function bodyPartText(
+  accountId: Id,
+  part: { blobId: Id; type?: string | null; name?: string | null; charset?: string | null },
+): Promise<string> {
+  // 部件的 name 用 partId 兜底：代理侧只做转发，名字不参与寻址，但不能给空串。
+  const raw = await fetchBlobRaw(accountId, {
+    blobId: part.blobId,
+    type: part.type || 'text/plain',
+    name: part.name || (part as { partId?: string | null }).partId || 'body',
+  })
+  if (!raw) return ''
+  return decodeBodyBytes(new Uint8Array(await raw.arrayBuffer()), part.charset)
+}
+
+/**
+ * 按部件自己声明的 charset 解码。
+ *
+ * `Blob.text()` 只会按 UTF-8 解，中文企业信里 GB18030/GBK 的正文会整段变成替换字符——
+ * 那不是显示问题而是数据丢失。浏览器不认的标签（或没声明）退回 UTF-8，
+ * 宁可解错编码也不能把正文吞成空串。
+ */
+function decodeBodyBytes(bytes: Uint8Array, charset?: string | null): string {
+  const label = (charset ?? '').trim().replace(/^["']|["']$/g, '').toLowerCase()
+  if (!label || label === 'utf-8' || label === 'utf8') {
+    try {
+      return new TextDecoder('utf-8').decode(bytes)
+    } catch {
+      return ''
+    }
+  }
+  try {
+    return new TextDecoder(label).decode(bytes)
+  } catch {
+    return new TextDecoder('utf-8').decode(bytes)
+  }
 }
 
 /** 内联图上限：srcdoc 是字符串，过大图片会把 iframe 文档撑爆 */
