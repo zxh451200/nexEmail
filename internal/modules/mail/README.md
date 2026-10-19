@@ -157,7 +157,7 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 | 位置 | 承担什么 |
 |---|---|
 | `web/src/pages/mail/folders.ts` | 纯逻辑：`childrenOf` / `descendantsOf`（后序）/ `destroyRounds`（**一轮一层**，因为同批先删子级救不了父级）/ `mailboxScopeIds`（`inMailbox` 不递归，查子树要自己带齐后代 id）/ `subtreeEmailCount` / `folderLabel` / `normalizeMailboxName`。闸：`folders.test.ts`（9 条，含"一轮全删"这个子——它必须且只让分层那条变红） |
-| `web/src/pages/mail/jmap.ts` 的 `createMailbox` / `renameMailbox` / `destroyMailboxes` | 只有上游形状：create 发 `{name, parentId, role:null, sortOrder}`，判定走 `createdIdOf` / `setWriteFailed`（**判键不判真值**，`updated:{id:null}` 才是成功），destroy 读 `destroyed:[…]` + 按 id 键的 `notDestroyed` |
+| `web/src/pages/mail/jmap.ts` 的 `createMailbox` / `renameMailbox` / `destroyMailboxes` | 只有上游形状：create 发 `{name, parentId, role:null, sortOrder}`，判定走 `createdIdOf` / `setWriteFailed`（**判键不判真值**，`updated:{id:null}` 才是成功）；destroy 走 `destroyOutcome`——请求里的 id **必须出现在 `destroyed` 里才算删掉**，`notDestroyed` 或两边都没有的一律算失败（后者给 `jmap/missing-destroyed-entry`）。这一条是给「ok 但一封没动」那类静默忽略兜底的，清邮件（Email/set.destroy）与删邮箱（Mailbox/set.destroy）共用同一判据 |
 | `web/src/pages/mail/paging.ts` | `collectPagedIds`：删文件夹前把邮箱里的信全扫出来时用的分页循环。**唯一会批量销毁数据的路径**，所以把循环从 I/O 里抠出来，用假分页器在 node 里穷举边界（整页/短页/触顶/重复 id/中途抛错）——中途失败必须整体 reject，`truncated` 必须能让调用方停下来说"没扫全"。闸：`paging.test.ts`（7 条，两个负控制分别让"满页就停"和"触顶不说"变红） |
 | `web/src/pages/mail/MailboxManager.tsx` | 界面：`MailboxRail` 底部的「文件夹管理」入口，新建（父级用**下拉**，不让人敲 id——当初误判「子文件夹做不了」就是因为把账号 id 当 parentId 传）、行内改名、删除前报「连同 N 封邮件」。有 `role` 的系统邮箱不在这里管理 |
 
@@ -232,6 +232,7 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 - **单附件上限由代理下发**（`GET /mail/session` 的 `maxAttachmentBytes`，值来自后台 `mail.max_attachment_mb`，默认 25MB），撰写框据此**在上传之前**就拦下超限文件，附件条旁边也写明上限。这与上游的 `maxSizeUpload` 不是一回事：真正卡住人的是这个代理，让人传完 40MB 才收到拒绝等于白跑一趟。上限没下发时前端**不许自己编一个数**，照旧交给代理拒；边界是「等于上限放行」，前端不许比代理更严（`exceedsAttachmentLimit` 两条都断言了）。
 - `POST /mailaccounts/:id/passwords`（写回并回显一次性明文）**故意不挂操作日志中间件**：`modules/log` 会把响应体原样存进操作日志，而这条响应含明文。留痕改由 `mail_sync_log`（只记 id，不记口令）。
 - **二因子只能落在 Stalwart 侧（TOTP）**。NexAdmin 框架当前**没有** MFA/TOTP 实现，不要假设后台这一侧能挡。
+- **上游错误原文（`detail`）的出口只有一个**：业务层的 `gateway.upstreamErr` / `safeText` 负责按本轮经手的明文口令打码，打码后的文本才进响应、`mail_sync_log.detail` 与日志。`internal/mail/stalwart` 的调用失败日志**只记状态码/方法名/标题**，不记 `detail`——它会回显本轮提交的 credentials。**已知残余**：`alias.go` 的 `Wrap(err)` 与 `maildomain` 的 DNS 读取失败仍会把上游原文带进框架日志（这两处手工保证过不进响应体）；排查时不要把请求/响应 body 贴进工单或聊天，里面可能有草稿正文与凭据形态的字符串。
 
 ## 配额（只是本地台账）
 
