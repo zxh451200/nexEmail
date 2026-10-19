@@ -53,16 +53,17 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 | session 取址 | `GET {base}/.well-known/jmap` 实测 **307 跳到 `{base}/jmap/session`**；代理跟跳（同主机校验），两处都拿得到同一份文档 |
 | 默认 HTTP 监听 | 装机后默认监听 **8080**——正好撞上开发机上已在跑的后台。`STALWART_*` 环境变量**改不动它**，必须用 `x:NetworkListener/set` 改 store 里的配置再重启（联调时先确认这一点，别把别人的端口占了） |
 
-### 数据面写路径与查询的实测形状（2026-10-19 补，同样是 0.16.26 单机）
+### 数据面写路径与查询的实测形状（2026-10-19 补，0.16.26 单机）
 
-这五条都是「mock 演得过好、真机直接翻车」的那类，前端 `web/src/pages/mail/` 已按此实现，改客户端前先读这张表：
+其中标 **正常模式** 的行是 2026-10-19 在一台**正常模式、已完成 bootstrap、有真实邮箱账号**（域名 probe.test）的实例上重测的；更早那批结论来自一台 bootstrap 模式、搜索/解析链坏掉的探针实例——**那台机器读出的「服务器行为」有三条是假的**（preview、正文读写、发信级联），下面已按新事实更正，并注明当初为什么错。改客户端前先读这张表：
 
 | 项 | 实测结论 |
 |---|---|
 | `Email/query` 的 `position` | 必须是**整数**。按 RFC 8620 发字符串 `"0"` 会被整条拒掉：`invalidArguments: invalid type: string "0", expected i32`，界面表现是列表全空。`calculateTotal` 同理要**布尔**，发规范里的 `"total"` 一样被拒 |
 | `Email/query` 的筛选条件名 | 认：`inMailbox` `inMailboxOtherThan` `inThread` `hasKeyword` `notKeyword` `all/some/noneInThreadHaveKeyword` `hasAttachment` `from` `to` `cc` `subject` `body` `text` `after` `before`。**不认**（→ 方法层 `unsupportedFilter`，整条 query 没有结果）：`unseen` `flagged` `attached` `isUnread` `keywords` `NOT`。所以「只看未读」只能写 `notKeyword:"\\Seen"` |
 | `keywords` 写语义 | **整体替换**，不是 RFC 8621 说的增量合并：`Email/set.update.keywords:{"\\Seen":true}` 会把 `$flagged` 等其余关键字全抹掉。客户端必须先读当前表、算出完整目标表再发（`keywords.ts` 的 `applyKeywords`），拿不到底数就不发 |
-| 关键字键名归一 | 写 `\Seen` 读回来是 **`$seen`**（`\Flagged`→`$flagged`、`\Answered`→`$answered`、`\Forwarded`→`$forwarded`、`\Draft`→`$draft`，`$Important`→`$important`；未知关键字如 `$JmapDraft` 原样保留）。读侧两种名字都要认，否则**每封信都显示未读**；写侧统一用 `\` 形式即可（实测两种写法落库同一个键） |
+| 关键字键名归一 | 写 `\Seen` 读回来是 **`$seen`**（`\Flagged`→`$flagged`、`\Answered`→`$answered`、`\Forwarded`→`$forwarded`、`\Draft`→`$draft`，`$Important`→`$important`；未知关键字如 `$spikeCustom` 原样保留）。**正常模式实测**：写 `{"\\Seen":true,"\\Flagged":true,"$spikeCustom":true}` → `Email/get` 读回 `{"$spikeCustom":true,"$flagged":true,"$seen":true}`。读侧两种名字都要认，否则**每封信都显示未读** |
+| 关键字查询按哪种拼写匹配（**正常模式实测**） | `Email/query.filter.hasKeyword`/`notKeyword` **两种拼写都匹配、且大小写不敏感**：同一封存成 `$seen` 的信，`"\Seen"`、`"$seen"`、`"\seen"`、`"$Seen"` 四次查询命中同一批；`"\Flagged"` 与 `"$flagged"` 也是。结论：**客户端继续发 `\Seen` 是安全的，不需要猜存形**（当初这里只有推断，因为坏实例上一律 `serverUnavailable`） |
 | 移动邮件 | **只有 `Email/set` 改 `mailboxIds` 真的能移动**（`mailboxIds` 也是整体替换，`{a:false,b:true}` 的结果就是 `{b:true}`）。`Mailbox/set` 三条路全废：顶层 `updateEmails` 被**完全忽略**（回 ok 且 `oldState==newState`，一封都没动，客户端读到的是「成功」）；`update:{邮箱:{updateEmails:[...]}}` 与 `addEmails` 都回 `notUpdated:{邮箱:{type:"invalidProperties",properties:[…]}}`（失败按**邮箱 id** 键，不是邮件 id） |
 | `ifInState` 冲突 | **方法层** `["error",{type:"stateMismatch"}]`，不是对象级的 `notUpdated`；state 匹配时正常回 set 响应。`Email/set` 与 `Mailbox/set` 都一样 |
 | 部分成功 | 一次 set 里 create/update/destroy 各自记账：`created.good` + `updated.x` + `notCreated.bad` + `notDestroyed.zzz` 可以同时出现，方法层照旧 ok。`notDestroyed` 是 `{id:{type:"notFound"}}` 对象，不是 id 数组；**乱写的 id 会被服务器改写后回传**（`zzzzzznotexist`→`jzzzznotexist`），所以判定只能按「目标 id 有没有出现在成功键里」，不要拿失败键名去对号 |
@@ -70,16 +71,31 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 | `subject` 改不了 | `Email/set.update` 里带 `subject` 会被判 `invalidProperties`：正文/主题不是这条服务器的可改属性。夹具与任何「编辑草稿主题」的设想都不要走 update，只能重建对象 |
 | `Mailbox/set.create` 的父级 | 带 `parentId:<账号id>` 或 `parentAccountId` 都被拒；**只给 `name` 可以建**（落在顶层）。所以「建子文件夹」这条路目前是断的，界面上没有入口也就不算隐藏 bug |
 | 参数被拒的通道会换形状 | 同一个坏参数（`position:"0"`）**在一条多方法的请求里**回 HTTP 400 `notRequest`（拿不到 `expected i32` 那句文案），**单独发**才是方法级 `invalidArguments`。所以闸不能只认一种通道：真机 spike 里 A1 两种都算「被拒」，但走 400 时明确 Logf 说明文案没判到 |
-| 级联参数 | 引用不存在的对象时**静默忽略**（`onStateChangeDestroyEmail:["坏id"]` 照旧回 `updated` 成功），所以 mock 演成「级联总是成功」是对的。`EmailSubmission/set` 的 `identityId` 无效时失败落在 `notCreated` 里按别名键 |
+| 级联参数（分两条路，别再混为一谈） | **`Email/set` 一侧**：引用不存在对象的级联（`onStateChangeDestroyEmail:["坏id"]`）**静默忽略**，主对象照旧回 `updated`，方法层 ok——这条由真机 spike 的 A8 每次重判，界面上不依赖它。**`EmailSubmission/set.create` 一侧（正常模式实测，推翻旧记录）**：**任何**级联字段都不接受，与引用的对象在不在、键怎么拼都无关——`onSuccessUpdateEmail` 的「邮件真实 id 键」「`#`+创建别名键」「二元数组形式」「只 mailboxIds」「只 keywords」「两者都给」六种写法**一律** `notCreated:{"sub":{"type":"invalidProperties","description":"Field could not be set.","properties":["onSuccessUpdateEmail"]}}`；`onSuccessDestroyEmail:[id]` 同样被拒，properties 换成 `["onSuccessDestroyEmail"]`。同一批里 `Email/set` create + `EmailSubmission/set` create 用 `#别名` 引用**是可以的**（被拒的只是级联字段，草稿照样建出来）。旧记录写的「级联引用不存在的对象时静默忽略，所以发信后靠级联搬草稿」是把 bootstrap 坏实例上**根本没跑通**的观测当成了服务器能力 |
+| 发信后草稿去哪了（**正常模式实测**） | 只给 `{identityId, emailId}` 时提交**成功**：`created:{"sub":{"id":"…","sendAt":"2026-10-19T02:39:28Z","undoStatus":"final"}}`，方法层 ok，`undoStatus` **直接是 `final`（没有撤销窗口，旧记录以为的 pending 是错的）**。但**草稿不会自动离开 Drafts**：提交后 `Email/get` 草稿仍是 `mailboxIds:{"d":true}`，Sent 邮箱 `totalEmails` 仍是 0。所以「发出去并把草稿挪进已发送」只能**客户端自己补一刀 `Email/set.update` 改 `mailboxIds`**（移动只有这条路，见上面那行）。这也意味着发信按钮的成败与「草稿有没有搬走」是两次写，**两次都得判 `created`/`updated` 的键在不在**，不能只看没报错 |
+| 投递状态（**正常模式实测**） | `EmailSubmission/get` 的 `deliveryStatus` **是有值的**，按收件人地址键，每项含 `delivered`/`smtpReply`/`displayed`：实测 `{"someone@probe.test":{"delivered":"no","smtpReply":"550 5.1.2 Mailbox does not exist.","displayed":"unknown"}}`——这台机器上 SMTP **真的尝试了**并拿到了拒绝原文。所以「发信后看不见结果」不是 Stalwart 的限制，只是以前没有能跑通的实例；外部可达性与 IP 信誉仍然只有部署方能测 |
 | 草稿的 `$draft` 标记 | **把邮件放进 Drafts 邮箱不会让服务器加上 `$draft`**：不带 keywords 建进 `role:drafts` 的邮件，`Email/get` 读回 `keywords:{}`。也就是说草稿身份只由 `mailboxIds` 决定，客户端不写就没人写 |
-| 列表摘要 `preview` | **服务器不返回它**：`Email/get` 的 `properties` 里带 `preview`（以及任何非规范名）按规范被静默忽略，实测响应里根本没有这个键。所以列表页的摘要列在真机上是空的——`mail.mock.ts` 里那行 `out.preview = …` 是 mock 自己造的，别当成服务器行为。要真做摘要只能改取法（`fetchBodyValues:true` + 小 `maxBodyValueBytes` 取正文前缀再截断），但那条**在这台实例上验不了**（见下） |
-| 正文读写 | **仍未证实**：`Email/set.create` 三种 `bodyStructure` 部件写法（只给 `partId`／加 `size`／加我们那套 `blobId:partId`）都建得出来（`size` 386 说明确实存了 MIME），但 `Email/get` 无论怎么要（`fetchBodyValues:true` + `maxBodyValueBytes` 0/10/262144、干脆不给 `properties`）读回的都是 `textBody:[]`、`htmlBody:[]`、`bodyValues:{}`，连 `bodyStructure` 键都没有。这台 bootstrap 实例的解析/搜索链是坏的（`Email/query` 一律 `serverUnavailable`），所以**分不清是 Stalwart 的行为还是实例的毛病**。**但探针顺带查出客户端自己有一个真 bug 并已修**：`getEmails` 的 `maxBodyValueBytes` 默认值原本是 `0`，而这个参数的语义是「每个正文部件最多回这么多字节」——等于一边 `fetchBodyValues:true` 一边把正文清空，读者走的正是这个默认值，在任何按规范实现的服务器上都是空白正文（现已改成 2MB，mock 也开始真的按它截断）。正常服务器上第一件事是验 `partList` 里那个 `blobId: partId`（规范里 blobId 指真 blob，这条最可疑）。 |
+| 列表摘要 `preview`（**正常模式实测，推翻旧记录**） | **`preview` 是真实可用的属性**：`Email/get` 不给 `properties` 时默认属性集里就有它，值是正文前缀纯文本（实测正文 `SUBPARTS-PLAIN-BODY` → `preview:"SUBPARTS-PLAIN-BODY"`）；显式把 `preview` 写进 `properties` 也照样回。旧记录「服务器不返回 preview / 非规范名被静默忽略」**作废**——那是在一台 bootstrap 模式、解析链坏掉的实例上读的（它 `Email/query` 一律 `serverUnavailable`，整条读路径都不可信），把坏实例的观测当成了服务器行为。列表页摘要列直接用它，不要再自己造 |
+| 正文写入（**正常模式实测**） | `Email/set.create.bodyStructure` 的部件表字段名是 **`subParts`**，不是 `parts`。写成 `parts:` 时服务器**静默忽略**：建得出来、`size` 只有 300 多字节、`bodyStructure.subParts` 读回是**空数组**、导出的 MIME 是只有 boundary 行的空身体（`Content-Type: multipart/alternative; boundary="…"\r\n\r\n\r\n--…--\r\n`）——全程零报错，界面表现就是「草稿存进去正文没了」。**客户端原来发的**正是这两种形状**（`parts` + `blobId:<partId>`），等于草稿与发出的信一直没有正文；2026-10-19 已改成 `subParts` + `{partId, type}`（`web/src/pages/mail/draft.ts`）。真机 spike 的 A9 把两种形状都钉成了硬断言——把客户端改回 `parts` 会直接红（已用变异验证过：只改那一个键名，A9 立刻在 595/613/619 三处报错）。改成 `subParts:` 后同样的部件表就能拼出完整 MIME（两个 7bit 部件，text/plain 与 text/html 各一段）。inline 文本用 `{partId:"tp1", type:"text/plain"}` + **同请求**的 `bodyValues:{tp1:{value:"…"}}` 就行，不需要 blob；嵌套也对（`multipart/mixed` 的 `subParts` 里放一个 `multipart/alternative`，其 `subParts` 再用 partId+bodyValues） |
+| 部件的 blobId 必须是真 blob（**正常模式实测**） | 附件部件的形状是 `{type:"application/octet-stream", blobId:<真 blobId>, size:<n>, name:"note.bin"}`，其中 blobId 必须由 `POST /jmap/upload/{accountId}/` 上传回来。把 partId 之类**假引用**当 blobId 写、而那个 blob 不存在时，create 直接失败：`notCreated:{"c":{"type":"invalidProperties","description":"Cannot set property.","properties":["bodyStructure/blobId"]}}`。要出 `Content-Disposition: attachment; filename="…"` **必须显式给部件写 `disposition:"attachment"`**；只给 `name` 时服务器输出的是 `Content-Type: application/octet-stream; name="note.bin"`，**没有 Content-Disposition**（第三方客户端就看不到附件条）。顶层 `Email/set.create` 直接给 `blobId`（整封 MIME 导入）这条路**不通**：三种写法（只 blobId、blobId+keywords、blobId+subject 覆盖）一律 `notCreated:{"c":{"type":"invalidProperties","description":"Invalid property or value.","properties":["blobId"]}}` |
+| 正文读取（**正常模式实测**） | `bodyValues` 在这台服务器上**永远是 `{}`**——`fetchBodyValues:true` 配 `maxBodyValueBytes` 1MB、不给 `properties` 走默认属性集、显式只请求 `textBody+bodyValues`，三种取法都拿到空 map。**别把「读不到正文」当成实例毛病**：正文的出口是部件自带的 `blobId`。`textBody`/`htmlBody` 的每个部件都回真 `blobId`，用 `/jmap/download/{accountId}/{partBlobId}/body?accept=<该部件 type>` 直接拿到该部件正文（实测 200，text/plain 部件返回 `SUBPARTS-PLAIN-BODY`，text/html 部件返回 `<p>SUBPARTS-HTML-BODY</p>`）。部件实测形状：`{"partId":"1","blobId":"cen29qf…gey","size":19,"name":null,"type":"text/plain","charset":"utf-8","disposition":null,"cid":null,"language":null,"location":null}`。两个坑：partId 是**服务器分配的** `"1"`/`"2"`（我们 create 时写的 `tp1`/`hp1` 不回显，不能拿它去索引），外层 multipart 的 `bodyStructure.partId` 是 **null**。顺带保留一条早期记下的客户端 bug（已修，与实例无关）：`getEmails` 的 `maxBodyValueBytes` 默认值原本是 `0`，语义是「每个正文部件最多回这么多字节」，等于一边 `fetchBodyValues:true` 一边把正文清空——在任何按规范实现的服务器上都是空白正文，现已改成 2MB |
 | 删除关键字怎么发 | 被取消的关键字要**显式发 `false`**，不要靠省略键。省略在实测的替换语义下确实是删掉，但在 RFC 8621 描述的合并语义下含义正好相反（= 保持原样）——靠省略就等于把正确性押在「厂商不走规范」上，上游哪天回归规范，取消标星/取消已读会静默失效而单测一条都不红。`applyKeywords` 现在两种语义下都正确。 |
 | 上游错误详情会回显请求体 | 参数解析失败时上游直接回 HTTP 400 `urn:ietf:params:jmap:error:notRequest`，`detail` 里**原样带上整个请求 JSON**。凭据不在体里（Basic 头由代理注入），而且代理 `forward` 是原样流式转发、不把响应体写进日志（`internal/mail/jmap/handlers.go`），所以这份回显只回到发起者自己手里——但排查时**别把这类响应体贴进工单或日志**，里面是完整的草稿正文 |
 
-**还没验到的**（别再当成已知）：这台实例卡在 bootstrap 模式（`x:Domain/*` 一律 `forbidden: server is in bootstrap mode`），只有一个没有邮件地址的 admin 账号，因此 `Identity/set` 建不出身份（`E-mail address not configured for this account`），**发信后的级联**（`onSuccessUpdateEmail` 把草稿挪出 Drafts）没能在真机上跑通；同时它的搜索索引是坏的（任何 `Email/query` 都回 `serverUnavailable`，日志 `Account ID must be specified before other filters`），所以「`hasKeyword/notKeyword` 的值到底按 `\Seen` 还是 `$seen` 匹配」也只有推断（写侧两种名字落同一个键）没有实测。这两条要在一台**完成初始化、有真实邮箱账号**的 Stalwart 上补。它们现在已经是真机 spike 里**显式 SKIP 的子测试**（`internal/mail/jmap/spike_test.go` 的 A9 正文读回、A10 发信链路；A0 会先探测这台机器的索引与身份是否可用，SKIP 文案里写死「跳过 ≠ 通过」并带上本机判定值）。到正常机器上跑一次 `NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CRED=<地址:口令> go test ./internal/mail/jmap/ -run TestSpike -v` 就会给判定——注意 `NEXADMIN_MAIL_URL` 是**不含 `/jmap/` 的 base**（测试自己拼 `SessionPath`，多写一段会得到 404）。A1–A8 已经在 0.16.26 上判定通过，覆盖 position/calculateTotal 类型、筛选条件名白名单、关键字整表不变式、`Email/set.mailboxIds` 移动、方法层 `stateMismatch`、一次 set 四类键并存、`created` 对象/`updated` null、级联静默忽略。
+**还没验到的**（只剩这一条）：**出站 25 端口的真实可达性与 IP 段信誉**——要真实外发才测得出，本地单机测不出来，只有部署方能在目标网络里验。正常模式实例上能验的都验掉了：SMTP **确实尝试了**投递并把拒绝原文写进 `deliveryStatus`（实测 `550 5.1.2 Mailbox does not exist.`），所以「发信后什么都看不见」不是 Stalwart 的限制。
 
-**本机为什么暂时补不上这三条（2026-10-19 把堵点测清楚了）**：这台 Windows 单机上能把管理面对象玩起来的只有 **recovery mode**（`STALWART_RECOVERY_MODE=true` + `STALWART_RECOVERY_ADMIN=<用户:口令>` + 自己的端口）——实测可以在里面用 `x:Domain/set`、`x:Account/set` 把域和账号建出来，并留下一份已播种的 RocksDB。但 **recovery mode 不供正常数据面**：`/jmap/session` 与 `Email/query`/`Email/get` 这条路在它里面走不通；而一旦切回正常模式，HTTP 监听又钉死在 **8080**（本机被别人的进程占着，`STALWART_*` 改不动它）。所以准确的结论是：这三条需要一台**正常模式、HTTP 监听已用 `x:NetworkListener/set` 挪离 8080、且完成过 bootstrap** 的实例，不是"再试一次本地重启"能解决的。已播种的数据与那台 recovery 实例已于 2026-10-19 清掉（`D:\tmp\stwrk-spike3`，128MB；要重种就是上面那三个 recovery 环境变量 + `x:Domain/set`/`x:Account/set`，一条命令的事，不必再当资产留着）。在这样一台正常机器到位之前 A9/A10 保持显式 SKIP，**不许**因为"环境不行"就把断言降级成 `t.Logf` 或删掉——那等于把已知风险伪装成已验证。
+**取证环境与教训（2026-10-19 补）**：上面标 **正常模式实测** 的行出自一台 `http://127.0.0.1:8080` 上的 Stalwart 0.16.26 社区版，正常模式、已完成 bootstrap、有真实邮箱账号（域名 probe.test，账号 spike@probe.test，accountId `b`，邮箱 id a=Inbox / d=Drafts / e=Sent）。而更早那台探针实例（卡在 bootstrap 模式、搜索/解析链坏掉、唯一账号没有邮件地址）上得出的三条「服务器行为」——**不返回 `preview`、正文读写不通、发信级联可用**——全部是**坏实例的观测**，本表已逐条更正，旧口径见各行括注。教训值得留着：读路径整体不可信的机器上，「服务器不返回 X」这类结论一概不成立，只能记成「这台机器验不了 X」。取证脚本与原始输出是一次性的临时资产（`D:\tmp\stwrk-normal\` 下 `bodyshapes*.js` / `mimeblob.js` / `cascade.js` / `r7.js` / `r8.js`，输出 `r2.txt`–`r8.txt`、`cascade.txt`），不要当交付物引用，也不要重跑（会往实例里写邮件）。
+
+**闸门现状与跑法**：`internal/mail/jmap/spike_test.go` 的 A9（正文读写 + preview + 关键字匹配拼写）与 A10（发信链路 + 级联被拒 + 投递状态）已经是**硬断言**，不再是 `t.Skipf`。A1–A8 覆盖 position/calculateTotal 类型、筛选条件名白名单、关键字整表不变式、`Email/set.mailboxIds` 移动、方法层 `stateMismatch`、一次 set 四类键并存、`created` 对象/`updated` null、`Email/set` 级联静默忽略。
+
+```
+NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CRED=<地址:口令> \
+  go test ./internal/mail/jmap/ -run TestSpike -v
+```
+
+`NEXADMIN_MAIL_URL` 是**不含 `/jmap/` 的 base**（测试自己拼 `SessionPath`，多写一段会得到 404）。A10 还要额外给 `NEXADMIN_MAIL_SPIKE_SEND=1` 才跑——它会真的投递一封邮件（收件人用本域一定不存在的本地部分，只产生退信），没给就显式 SKIP 并写明「跳过 ≠ 通过」；没配那三个环境变量时整条 spike 干净跳过。纪律不变：**不许**因为"环境不行"就把断言降级成 `t.Logf` 或删掉——那等于把已知风险伪装成已验证；环境确实不具备时只允许显式 SKIP，且文案要带上本机判定值。
+
+顺带记着当年为什么补不上（免得有人以为再试一次本地重启就行）：这台 Windows 单机上能玩管理面对象的只有 **recovery mode**（`STALWART_RECOVERY_MODE=true` + `STALWART_RECOVERY_ADMIN=<用户:口令>` + 自己的端口），而数据面**只在正常模式下确认过可用**（recovery mode 里两轮观测互相矛盾，别依赖它跑 `/jmap/session`/`Email/get`）；切回正常模式时 HTTP 监听又钉死在 **8080**（`STALWART_*` 改不动，要改得用 `x:NetworkListener/set` 改 store 里的配置再重启）。正常模式那台实例最后就是把监听留在 8080 跑起来的，取证跑完后由主线程收尾清理。
 
 运行期可调项走「参数管理」（表 `sys_config`，改完即生效，无需重启）：
 
@@ -192,6 +208,7 @@ services:
 | `NEXADMIN_MAIL_ADMIN_USER` / `NEXADMIN_MAIL_ADMIN_PASSWORD` | 管理员邮箱与口令（管理面 Basic，只给开通流程用） |
 | `NEXADMIN_MAIL_ADMIN_KEY` | 留空即可；只有上游能给出 API key（企业版）时才用 |
 | `NEXADMIN_MAIL_SPIKE_ACCOUNT` / `NEXADMIN_MAIL_SPIKE_CRED` | 测试账号的 JMAP accountId（实测 = 它的管理对象 id）与**它自己的邮箱口令**（社区版没有 App Password，数据面又只吃 Basic） |
+| `NEXADMIN_MAIL_SPIKE_SEND` | 可选。给了才跑 spike 的 A10：那条会**真的投递一封邮件**（收件人用本域不存在的本地部分，只产生退信）。不给则 A10 显式 SKIP 并写明「跳过 ≠ 通过」 |
 
 直发 25 的硬前提（缺一项就会被大量退信，且不是代码能解决的）：出口 IP 的 **PTR** 指向发信主机名、域有 **MX**、**SPF**、**DKIM**（用后台「域名体检」页看 selector 与应填值）、**DMARC**；建议再加 **MTA-STS** 与 **TLSRPT**。新 IP 需要按量爬坡，别一上来群发。
 
@@ -201,10 +218,11 @@ services:
 NEXADMIN_MAIL_URL=... \
 NEXADMIN_MAIL_ADMIN_USER=... NEXADMIN_MAIL_ADMIN_PASSWORD=... \
 NEXADMIN_MAIL_SPIKE_ACCOUNT=... NEXADMIN_MAIL_SPIKE_CRED=... \
+NEXADMIN_MAIL_SPIKE_SEND=1 \
 go test ./internal/mail/jmap/ -run TestSpike -v
 ```
 
-**已经在本地 0.16.26 实例上实测过**（管理面 + 数据面两侧的形状，逐条 create/get/update 回读）：管理面入口是 `/jmap/`、管理面走 Basic、账号/凭据/别名的字段形状与整 map 替换语义、账号 id == accountId、数据面只吃 Basic、session 的三个 URL 模板、SCIM 企业版专属、账号配额设不了、应用专用口令做不到、建域自动出 DKIM。**webmail 的发信链路也整条跑通**：普通邮箱凭据下 `Identity/get` → `Email/set` 建草稿 → `EmailSubmission/set`（`{identityId, emailId:"#id"}` + `onSuccessDestroyEmail`，注意 **EmailSubmission 没有 `thread` 属性**，传了报 `invalidProperties`）→ 日志 `queue.authenticated-message-queued` → `delivery.completed code=250`。这些结论都在上面「上游实测事实」表里，**不要再当未验证前提写进代码或文档**。
+**已经在本地 0.16.26 实例上实测过**（管理面 + 数据面两侧的形状，逐条 create/get/update 回读）：管理面入口是 `/jmap/`、管理面走 Basic、账号/凭据/别名的字段形状与整 map 替换语义、账号 id == accountId、数据面只吃 Basic、session 的三个 URL 模板、SCIM 企业版专属、账号配额设不了、应用专用口令做不到、建域自动出 DKIM。**webmail 的发信链路也整条跑通**（正常模式、有真实邮箱地址的实例）：普通邮箱凭据下 `Identity/get` → `Email/set` 建草稿 → `EmailSubmission/set` 只给 `{identityId, emailId:"#别名"}` → `created.undoStatus` 直接 `final` → `EmailSubmission/get` 里能看到 `deliveryStatus`（实测 `550 5.1.2 Mailbox does not exist.`，说明 SMTP 真跑了）。**两处旧口径已推翻**：`onSuccessUpdateEmail`/`onSuccessDestroyEmail` 这类级联字段在这条路上**一律被拒**（发信后搬草稿只能客户端自己写 `Email/set`）；**EmailSubmission 没有 `thread` 属性**（传了报 `invalidProperties`）照旧。这些结论都在上面「上游实测事实」表里，**不要再当未验证前提写进代码或文档**。
 
 **仍未在真机上证实**的只剩一条：**出站 25 端口可达性与 IP 段信誉**（要真实外发，本地单机测不出来，只有部署方能在目标网络验）。
 

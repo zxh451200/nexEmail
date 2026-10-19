@@ -17,10 +17,15 @@ import (
 //	NEXADMIN_MAIL_URL           Stalwart 地址，例如 https://mail.intranet
 //	NEXADMIN_MAIL_SPIKE_ACCOUNT JMAP accountId（从 session 文档的 accounts 里取）
 //	NEXADMIN_MAIL_SPIKE_CRED    该账号的凭据，形式是 `邮箱地址:口令`（实测数据面只认 Basic）
+//	NEXADMIN_MAIL_SPIKE_SEND    设成任意值才跑 A10：那条会真的投递一封邮件（实测本域不存在的收件人当场回 550）
 //
 // 跑法：go test ./internal/mail/jmap/ -run TestSpike -v
-// 字段形状与鉴权方式已在 0.16.26 实测（见 internal/mail/stalwart/admin.go 末尾的实测记录），
+// 字段形状与鉴权方式已在 0.16.26 实测（见 internal/mail/stalwart/admin.go 末尾的实测记录，
+// 数据面那一半见 internal/modules/mail/README.md 的实测表），
 // 这条闸门的作用变成：升级 Stalwart 后确认这些事实仍然成立。
+// 前提：这台实例要是**正常模式、已完成 bootstrap、有真实邮箱地址**的机器——
+// A9/A10 早期在一台 bootstrap 模式、解析链坏掉的探针实例上只能 Skipf，从那台机器读出的
+// 「不返回 preview」「正文读不回」「级联静默忽略」后来都被正常模式实例推翻并改成了硬断言。
 func TestSpikeAgainstRealStalwart(t *testing.T) {
 	base := os.Getenv("NEXADMIN_MAIL_URL")
 	accountID := os.Getenv("NEXADMIN_MAIL_SPIKE_ACCOUNT")
@@ -139,13 +144,14 @@ func TestSpikeAgainstRealStalwart(t *testing.T) {
 
 	// ===== 5. 协议形状闸门（2026-10-19 在真实 Stalwart 0.16.26 上逐条探针实测出来的事实）。
 	//
-	// 这批断言存在的唯一理由：它们哪天变了，界面上是「所有信都显示未读」「点了没反应」这种**静默故障**，
+	// 这批断言存在的唯一理由：它们哪天变了，界面上是「所有信都显示未读」「点了没反应」「草稿存进去是空的」这种**静默故障**，
 	// 单元测全绿也照样坏，只有对真机重跑才看得见。所以每条都写成「事实变了就红」，
 	// 不写成「我们代码恰好还能跑」。
 	//
-	// 这台机器验不了的两件事要先探出来（见 A0）：索引坏 → Email/query 恒 serverUnavailable；
-	// 卡在 bootstrap → 没有邮件地址、建不出 Identity。相关用例一律 Skipf 并写清「这是没跑，不是过了」。
-	s := &spike{hc: hc, api: api, download: download, cred: cred, accountID: accountID}
+	// A9/A10 早期是在一台 bootstrap 模式、搜索/解析链坏掉的探针实例上写的，只能 Skipf；
+	// 那台机器上得到的「服务器不返回 preview」「bodyValues 读不回」「级联静默忽略」全是**坏实例的观测**，
+	// 现在已在正常模式 + 真实邮箱账号的实例上重测并改成硬断言（见 internal/modules/mail/README.md 的实测表）。
+	s := &spike{hc: hc, api: api, uploadURL: upload, download: download, cred: cred, accountID: accountID}
 	s.queryOK, s.queryWhy = s.probeIndex(t)
 	s.hasIdentity, s.identityWhy = s.probeIdentities(t)
 	t.Cleanup(func() { s.cleanup(t) })
@@ -550,134 +556,555 @@ func TestSpikeAgainstRealStalwart(t *testing.T) {
 		t.Logf("级联探针响应（静默忽略的证据）：%s", m.brief())
 	})
 
-	t.Run("A9 Email/get fetchBodyValues + 正常正值必须读回正文", func(t *testing.T) {
+	t.Run("A9 正文：写入用 subParts（parts 被静默忽略），读取按部件 blobId 下载", func(t *testing.T) {
+		// 实测于**正常模式、已完成 bootstrap、有真实邮箱账号**的 Stalwart 0.16.26（probe 实例：
+		// 取证脚本 bodyshapes*.js / mimeblob.js / cascade.js / r7.js / r8.js，输出 r2–r8.txt 与 cascade.txt）。
+		// A9 拆成六段互相独立的事实，每段只用一个断言钉住一条，谁变了红谁：
+		//   1 写：create 的部件表字段名是 **subParts**（inline 文本靠同请求的 bodyValues）；
+		//   2 读：`bodyValues` 在这台服务器上**永远是 {}**，正文只能拿部件自己的 blobId 走 download 取；
+		//   3 摘要：`preview` 是真实可用的属性（默认属性集里就带，值就是正文前缀）；
+		//   4 反例：写成 `parts:` 服务器**静默忽略**——建得出来、读回 subParts 是空数组、导出的 MIME 是空身体；
+		//   5 附件：部件的 blobId 必须是真 blob，disposition 决定有没有 Content-Disposition，顶层 blobId 这条路不通；
+		//   6 关键字：存成 $seen/$flagged（自定义原样保留），但 `Email/query` 的 hasKeyword/notKeyword
+		//     **两种拼写都匹配、且大小写不敏感**。
 		home := s.homeMailbox(t)
-		// 用前端 buildDraftCreate/partList 的原样形状：parts 里带 blobId: partId。
-		feID := s.createEmail(t, "bodyfe", s.draftObj(home, s.subject("body-frontend"), true))
-		// 参照组：同样的正文，只把 blobId 去掉（规范里 partId 才是指向 bodyValues 的引用）。
-		rfcID := s.createEmail(t, "bodyrfc", s.draftObj(home, s.subject("body-partid-only"), false))
-		maxBytes := 1 << 20
-		fe := s.getBody(t, feID, maxBytes)
-		rfc := s.getBody(t, rfcID, maxBytes)
-		feVal, rfcVal := spikeFirstBodyValue(fe), spikeFirstBodyValue(rfc)
-		t.Logf("读回形状：blobId=partId 写法 bodyValues=%s（%d 项）、textBody %d 项、htmlBody %d 项；"+
-			"partId-only 写法 bodyValues=%s（%d 项）、textBody %d 项",
-			truncate(spikeJSON(fe["bodyValues"])), len(spikeMap(fe["bodyValues"])), spikeLen(fe["textBody"]), spikeLen(fe["htmlBody"]),
-			truncate(spikeJSON(rfc["bodyValues"])), len(spikeMap(rfc["bodyValues"])), spikeLen(rfc["textBody"]))
-		s.logMIME(t, fe, "blobId=partId 写法")
-		s.logMIME(t, rfc, "partId-only 写法")
+		sentAt := time.Now().UTC().Format(time.RFC3339)
+		subj := s.subject("a9-body")
+		plainMarker := "A9-PLAIN-" + subj
+		htmlMarker := "<p>A9-HTML-" + subj + "</p>"
+		bodyValues := map[string]any{
+			"tp1": map[string]any{"value": plainMarker},
+			"hp1": map[string]any{"value": htmlMarker},
+		}
+		parts := []any{
+			map[string]any{"partId": "tp1", "type": "text/plain"},
+			map[string]any{"partId": "hp1", "type": "text/html"},
+		}
 
-		if feVal != "" {
-			t.Logf("正文读回非空（断言通过）：%d 字节", len(feVal))
-			return
+		// ---- 1. 写入侧：subParts + 同请求的 bodyValues（inline 文本，不需要 blob）拼出完整 MIME ----
+		idSub := s.createEmail(t, "a9-subparts", map[string]any{
+			"mailboxIds":    map[string]any{home: true},
+			"subject":       subj,
+			"sentAt":        sentAt,
+			"bodyStructure": map[string]any{"type": "multipart/alternative", "subParts": parts},
+			"bodyValues":    bodyValues,
+		})
+		ok := s.getEmail(t, idSub, []string{"id", "size", "blobId", "bodyStructure", "textBody", "htmlBody", "bodyValues", "preview"})
+		okMIME := s.downloadBody(t, spikeStr(ok["blobId"]), "application/octet-stream")
+		if !strings.Contains(okMIME, plainMarker) || !strings.Contains(okMIME, htmlMarker) {
+			t.Errorf("用 subParts 建的邮件，导出的 MIME 里没有写进正文（实测两段都在：text/plain 与 text/html）：%s", truncate(okMIME))
 		}
-		if !s.queryOK || !s.hasIdentity {
-			t.Skipf("这台实例验不了这条：Email/query 恒 %s（它自己的日志是 Account ID must be specified before other filters，"+
-				"索引/解析链坏），Identity/get %s（bootstrap 模式没有邮件地址），正文与发信链路在这台上整条不可判定。"+
-				"**跳过 ≠ 通过**：这条在索引正常、身份可用的服务器上仍然一次都没判定过（参照组 partId-only 读回的正文是 %q）。",
-				s.queryWhy, s.identityWhy, truncate(rfcVal))
-			return
+		if !strings.Contains(okMIME, "multipart/alternative") {
+			t.Errorf("subParts 写法没拼出 multipart 结构（实测是 multipart/alternative + 两个 7bit 部件）：%s", truncate(okMIME))
 		}
-		t.Errorf("索引正常、身份可用，fetchBodyValues:true + maxBodyValueBytes=%d 仍读回空正文："+
-			"bodyValues=%s，textBody %d 项，htmlBody %d 项，size=%v。第一个怀疑对象是 web/src/pages/mail/jmap.ts 的 partList 里那行 "+
-			"`blobId: partId`（JMAP 规范里 blobId 指的是真 blob，不是 partId）；"+
-			"同批参照组（去掉 blobId、只留 partId）读回的正文是 %q：%s",
-			maxBytes, spikeJSON(fe["bodyValues"]), spikeLen(fe["textBody"]), spikeLen(fe["htmlBody"]), fe["size"],
-			truncate(rfcVal),
-			map[bool]string{
-				true:  "参照组有正文而我们的写法没有 ⇒ 基本可以定死是 blobId: partId 这一行，改掉它",
-				false: "两组都空 ⇒ 不是 partList 的问题，是这台服务器把 bodyValues 写丢了，查 create 侧",
-			}[rfcVal != ""])
+		okSize := spikeInt(ok["size"])
+		t.Logf("subParts 写法：id=%s size=%d MIME %d 字节", idSub, okSize, len(okMIME))
+
+		// 读回的树：外层 multipart 的 partId 是 null，部件表在 subParts 里且有两项。
+		bs := spikeMap(ok["bodyStructure"])
+		if v, present := bs["partId"]; present && v != nil {
+			t.Errorf("外层 multipart 的 bodyStructure.partId 实测是 null，现在回了 %q：客户端若按它索引部件会取错", spikeJSON(v))
+		}
+		okSub, present := bs["subParts"]
+		if !present {
+			t.Fatalf("读回的 bodyStructure 里没有 subParts 键（实测是个数组）：%s", spikeJSON(ok["bodyStructure"]))
+		}
+		if n := spikeLen(okSub); n != 2 {
+			t.Errorf("subParts 建出来的邮件，读回 bodyStructure.subParts 应当是 2 项，实际 %d 项：%s", n, spikeJSON(okSub))
+		}
+
+		// textBody / htmlBody：各 1 个部件，带**真 blobId**，且 partId 是服务器分配的（我们写的 tp1/hp1 不回显）。
+		textParts, htmlParts := spikeBodyParts(ok["textBody"]), spikeBodyParts(ok["htmlBody"])
+		if len(textParts) != 1 || len(htmlParts) != 1 {
+			t.Fatalf("实测读回应当是 textBody 1 项 + htmlBody 1 项，实际 %d + %d（textBody=%s htmlBody=%s）",
+				len(textParts), len(htmlParts), spikeJSON(ok["textBody"]), spikeJSON(ok["htmlBody"]))
+		}
+		for _, p := range append(append([]spikeBodyPart{}, textParts...), htmlParts...) {
+			if p.blobID == "" {
+				t.Errorf("部件 %s（type=%s）没有 blobId：这台服务器上正文只能靠它下载，缺了就等于读不到正文", p.partID, p.typ)
+				continue
+			}
+			if p.partID == "tp1" || p.partID == "hp1" {
+				t.Errorf("部件把 create 时写的 partId %q 原样回显了（实测服务器自己分配 \"1\"/\"2\"，不回显）：%s",
+					p.partID, spikeJSON(ok["textBody"]))
+			}
+			wantSize := len(plainMarker)
+			if p.typ == "text/html" {
+				wantSize = len(htmlMarker)
+			}
+			if p.size != wantSize {
+				t.Errorf("%s 部件的 size = %d，实测应当正好等于该部件正文的字节数 %d", p.typ, p.size, wantSize)
+			}
+		}
+
+		// ---- 2. 读取侧：bodyValues 永远是空 map，正文靠**部件 blobId** 下载 ----
+		for _, style := range []struct {
+			label string
+			props any
+			max   int
+		}{
+			{"不给 properties（默认属性集）+ fetchBodyValues + 1MB", nil, 1 << 20},
+			{"显式只要 textBody+htmlBody+bodyValues + 1MB", []string{"id", "textBody", "htmlBody", "bodyValues"}, 1 << 20},
+			{"显式只要 bodyValues + 256KB", []string{"id", "bodyValues"}, 256 << 10},
+		} {
+			args := map[string]any{"fetchBodyValues": true, "maxBodyValueBytes": style.max}
+			if style.props != nil {
+				args["properties"] = style.props
+			}
+			e := s.getEmailArgs(t, idSub, args)
+			bv, has := e["bodyValues"]
+			if !has {
+				t.Errorf("%s：响应里连 bodyValues 键都没有（实测三种取法都回空 map {}）：keys=%s", style.label, spikeKeys(e))
+				continue
+			}
+			if n := spikeLen(bv); n != 0 {
+				t.Errorf("%s：bodyValues 竟然回了 %d 项内容（实测这台服务器永远回空 map，正文只给部件 blobId）：%s",
+					style.label, n, spikeJSON(bv))
+			}
+		}
+
+		// 正文的实际取法：部件 blobId + accept=该部件 type → 直接返回该部件正文。
+		for _, p := range append(append([]spikeBodyPart{}, textParts...), htmlParts...) {
+			if p.blobID == "" {
+				continue // 上面已经判过红
+			}
+			want := plainMarker
+			if p.typ == "text/html" {
+				want = htmlMarker
+			}
+			got := strings.TrimSpace(s.downloadBody(t, p.blobID, p.typ))
+			if got != want {
+				t.Errorf("下载部件 %s（type=%s，blobId=%s…）拿到的不是它的正文：期望 %q，实测 %q",
+					p.partID, p.typ, spikeShort(p.blobID), want, truncate(got))
+			}
+		}
+
+		// ---- 3. preview 是真实可用的属性（列表页摘要就靠它） ----
+		def := s.getEmail(t, idSub, nil) // 不给 properties：走默认属性集
+		if v, has := def["preview"]; !has {
+			t.Errorf("Email/get 不给 properties 的默认属性集里没有 preview（实测这个键就在里面，值就是正文前缀）：keys=%s", spikeKeys(def))
+		} else if pv, _ := v.(string); !strings.Contains(pv, plainMarker) {
+			t.Errorf("默认属性集回 preview 了，但值不是纯文本正文（实测 = 正文前缀 %q）：%q", plainMarker, truncate(pv))
+		}
+		explicit := s.getEmail(t, idSub, []string{"id", "preview"})
+		if pv, _ := explicit["preview"].(string); !strings.Contains(pv, plainMarker) {
+			t.Errorf("显式把 preview 写进 properties 却拿不到正文前缀（实测照样回）：%q", spikeJSON(explicit["preview"]))
+		}
+
+		// ---- 4. 写成 parts：服务器**静默忽略**，正文全丢（这就是踩过的坑） ----
+		// web/src/pages/mail/draft.ts 的 bodyStructureOf/partList 现在发的就是这个形状（parts + blobId: partId），
+		// 所以草稿存进去是空身体而且全程零报错。断言的价值：哪天服务器改成报错、或改成支持 parts，我们立刻知道。
+		idParts := s.createEmail(t, "a9-parts", map[string]any{
+			"mailboxIds":    map[string]any{home: true},
+			"subject":       subj + "-parts",
+			"sentAt":        sentAt,
+			"bodyStructure": map[string]any{"type": "multipart/alternative", "parts": parts},
+			"bodyValues":    bodyValues,
+		})
+		bad := s.getEmail(t, idParts, []string{"id", "size", "blobId", "bodyStructure", "textBody", "htmlBody", "bodyValues"})
+		badMIME := s.downloadBody(t, spikeStr(bad["blobId"]), "application/octet-stream")
+		if strings.Contains(badMIME, plainMarker) || strings.Contains(badMIME, htmlMarker) {
+			t.Errorf("用 `parts:` 建的邮件居然有正文了（实测这台服务器把它静默忽略，只剩一对 boundary 行）：%s", truncate(badMIME))
+		}
+		if !strings.Contains(badMIME, "multipart/alternative") {
+			t.Errorf("parts 写法连 multipart 头都没了，与实测形状（有 boundary 声明、身体为空）不符，先复核这条探针：%s", truncate(badMIME))
+		}
+		if sp, has := spikeMap(bad["bodyStructure"])["subParts"]; !has {
+			t.Errorf("parts 写法读回的 bodyStructure 里没有 subParts 键（实测是 bodyStructure.subParts:[]）：%s", spikeJSON(bad["bodyStructure"]))
+		} else if n := spikeLen(sp); n != 0 {
+			t.Errorf("parts 写法读回的 subParts 有 %d 项（实测是空数组 = 一个部件都没写进去）：%s", n, spikeJSON(sp))
+		}
+		if n := spikeLen(bad["textBody"]); n != 0 {
+			t.Errorf("parts 写法读回 textBody 有 %d 项（实测是 []，界面因此读到空正文）：%s", n, spikeJSON(bad["textBody"]))
+		}
+		if gotSize := spikeInt(bad["size"]); gotSize >= okSize {
+			t.Errorf("parts 写建的邮件 size=%d，不比 subParts 写法（size=%d）小：正文没被丢掉？实测 parts 写法只落 300 多字节的空身体",
+				gotSize, okSize)
+		}
+		t.Logf("parts 写法（前端现形状）证据：size=%d，MIME=%s", spikeInt(bad["size"]), truncate(badMIME))
+
+		// ---- 5. 嵌套 multipart + 附件：blobId 必须是真 blob，disposition 决定 Content-Disposition ----
+		attBody := "A9-ATTACH-BYTES-" + subj
+		attBlob, attSize := s.uploadBlob(t, attBody, "application/octet-stream")
+		nestedPlain := "A9-NESTED-PLAIN-" + subj
+		nestedBS := func(withDisposition bool) map[string]any {
+			leaf := map[string]any{"type": "application/octet-stream", "blobId": attBlob, "size": attSize, "name": "note.bin"}
+			if withDisposition {
+				leaf["disposition"] = "attachment"
+			}
+			return map[string]any{"type": "multipart/mixed", "subParts": []any{
+				map[string]any{"type": "multipart/alternative", "subParts": []any{
+					map[string]any{"partId": "tp1", "type": "text/plain"},
+				}},
+				leaf,
+			}}
+		}
+		nestedV := map[string]any{"tp1": map[string]any{"value": nestedPlain}}
+
+		idNoDisp := s.createEmail(t, "a9-attach-nodisp", map[string]any{
+			"mailboxIds": map[string]any{home: true}, "subject": s.subject("a9-attach-nodisp"),
+			"sentAt": sentAt, "bodyStructure": nestedBS(false), "bodyValues": nestedV,
+		})
+		noDispMIME := s.downloadBody(t, spikeStr(s.getEmail(t, idNoDisp, []string{"id", "blobId"})["blobId"]), "application/octet-stream")
+		if n := spikeBoundaryCount(noDispMIME); n < 2 {
+			t.Errorf("嵌套 subParts（mixed 里套 alternative）只导出 %d 个 boundary（实测是两层 boundary 的两段结构）：%s", n, truncate(noDispMIME))
+		}
+		if !strings.Contains(noDispMIME, nestedPlain) || !strings.Contains(noDispMIME, "note.bin") {
+			t.Errorf("嵌套写入后 MIME 里缺正文或缺附件名（实测两段都在）：%s", truncate(noDispMIME))
+		}
+		if strings.Contains(noDispMIME, "Content-Disposition: attachment") {
+			t.Errorf("部件只给了 name、没给 disposition，导出却带上了 Content-Disposition: attachment（实测这台服务器不加，只输出 `Content-Type: application/octet-stream; name=\"note.bin\"`）：%s", truncate(noDispMIME))
+		}
+
+		idDisp := s.createEmail(t, "a9-attach-disp", map[string]any{
+			"mailboxIds": map[string]any{home: true}, "subject": s.subject("a9-attach-disp"),
+			"sentAt": sentAt, "bodyStructure": nestedBS(true), "bodyValues": nestedV,
+		})
+		dispMIME := s.downloadBody(t, spikeStr(s.getEmail(t, idDisp, []string{"id", "blobId"})["blobId"]), "application/octet-stream")
+		if !strings.Contains(dispMIME, "Content-Disposition: attachment") || !strings.Contains(dispMIME, `filename="note.bin"`) {
+			t.Errorf("显式写 disposition:\"attachment\" 后，MIME 里应当有 Content-Disposition: attachment; filename=\"note.bin\"（实测就有）：%s", truncate(dispMIME))
+		}
+
+		// 假 blobId（把 partId 当 blobId 写）：blob 不存在时 create 直接落到 notCreated。
+		fake := s.tryCreate(t, "a9-fakeblob", map[string]any{
+			"mailboxIds": map[string]any{home: true}, "subject": s.subject("a9-fakeblob"), "sentAt": sentAt,
+			"bodyStructure": map[string]any{"type": "multipart/mixed", "subParts": []any{
+				map[string]any{"type": "application/octet-stream", "blobId": "tp1", "size": 1, "name": "note.bin"},
+			}},
+		})
+		nc := spikeObjectError(fake, "a9-fakeblob")
+		if nc.typ == "" {
+			t.Errorf("subParts 里写假 blobId（=partId，且那个 blob 不存在）居然建成功了（实测整条 create 被拒）：%s", fake.brief())
+			if id := spikeCreatedID(fake, "a9-fakeblob"); id != "" {
+				s.track(id) // 意外建出来的也要收掉，别在别人实例上留垃圾
+			}
+		} else {
+			if nc.typ != "invalidProperties" {
+				t.Errorf("假 blobId 的失败类型是 %q，实测是 invalidProperties：%s", nc.typ, truncate(nc.desc))
+			}
+			if nc.desc != "Cannot set property." {
+				t.Errorf("假 blobId 的文案是 %q，实测是 \"Cannot set property.\"", nc.desc)
+			}
+			if !spikeSameStrings(nc.fields, []string{"bodyStructure/blobId"}) {
+				t.Errorf("假 blobId 报的属性是 %s，实测是 [\"bodyStructure/blobId\"]", spikeJSON(nc.fields))
+			}
+		}
+
+		// 顶层 blobId（整封 MIME 导入）这条路不通：三种写法都被拒。
+		for _, variant := range []struct {
+			label string
+			obj   map[string]any
+		}{
+			{"只给 blobId", map[string]any{"mailboxIds": map[string]any{home: true}, "blobId": attBlob}},
+			{"blobId + keywords", map[string]any{"mailboxIds": map[string]any{home: true}, "blobId": attBlob, "keywords": map[string]any{"$spikeTopBlob": true}}},
+			{"blobId + subject 覆盖", map[string]any{"mailboxIds": map[string]any{home: true}, "blobId": attBlob, "subject": s.subject("a9-topblob")}},
+		} {
+			const alias = "a9-topblob"
+			m := s.tryCreate(t, alias, variant.obj)
+			nc := spikeObjectError(m, alias)
+			if nc.typ == "" {
+				t.Errorf("Email/set.create 顶层给 blobId（%s）居然成功了（实测三种写法一律被拒，整封 MIME 导入这条路不通）：%s",
+					variant.label, m.brief())
+				if id := spikeCreatedID(m, alias); id != "" {
+					s.track(id)
+				}
+				continue
+			}
+			if nc.typ != "invalidProperties" {
+				t.Errorf("顶层 blobId（%s）的失败类型是 %q，实测是 invalidProperties", variant.label, nc.typ)
+			}
+			if !spikeSameStrings(nc.fields, []string{"blobId"}) {
+				t.Errorf("顶层 blobId（%s）仍被拒，但 properties 是 %s，实测只列 [\"blobId\"]（文案 Invalid property or value.）",
+					variant.label, spikeJSON(nc.fields))
+			}
+		}
+
+		// ---- 6. 关键字的存储形式 + Email/query 的匹配拼写（大小写不敏感、两种名字都认） ----
+		kwBox := s.createMailbox(t, "a9-kw")
+		seenSubj := s.subject("a9-kw-seen")
+		seenID := s.createEmail(t, "a9-kw-seen", map[string]any{
+			"mailboxIds": map[string]any{kwBox: true}, "subject": seenSubj,
+			"keywords": map[string]any{spikeKWSeen: true, spikeKWFlagged: true, spikeKWKeep: true},
+		})
+		unseenID := s.createEmail(t, "a9-kw-unseen", map[string]any{
+			"mailboxIds": map[string]any{kwBox: true}, "subject": s.subject("a9-kw-unseen"),
+		})
+		rawKW := spikeMap(s.getEmail(t, seenID, []string{"id", "keywords"})["keywords"])
+		if on, has := rawKW[spikeKWKeep].(bool); !has || !on {
+			t.Errorf("自定义关键字 %s 没有原样保留（实测未知关键字就是原样存回）：%s", spikeKWKeep, spikeJSON(rawKW))
+		}
+		if !spikeHasKeyword(rawKW, spikeKWSeen) || !spikeHasKeyword(rawKW, spikeKWFlagged) {
+			t.Errorf(`写 {\Seen,\Flagged} 后读回认不出这两个标记（实测存成小写形式，读侧两种名字都要认）：%s`, spikeJSON(rawKW))
+		}
+		t.Logf("关键字存形（实测）：写 %s → 读回 %s",
+			spikeJSON([]string{spikeKWSeen, spikeKWFlagged, spikeKWKeep}), spikeKeysSorted(rawKW))
+
+		// 索引可能略有滞后：先用客户端实际发的那一拼（\Seen）等到能查见，再拿它当基准比其余拼写。
+		baseTotal, baseIDs := -1, []string(nil)
+		for attempt := 0; attempt < 6; attempt++ {
+			ids, total, m := s.queryFilter(t, map[string]any{"inMailbox": kwBox, "hasKeyword": spikeKWSeen})
+			if m.isError {
+				t.Fatalf("hasKeyword 查询在方法层就报 %s：%s —— 索引/查询面坏了，这条拼写匹配无从判定", m.typ, truncate(m.desc))
+			}
+			baseTotal, baseIDs = total, ids
+			if spikeContains(ids, seenID) && !spikeContains(ids, unseenID) {
+				break
+			}
+			time.Sleep(400 * time.Millisecond)
+		}
+		if !spikeContains(baseIDs, seenID) {
+			t.Fatalf("等了三秒，hasKeyword(%q) 仍查不到刚写上关键字的那封（实测立即就能查到）：ids=%s total=%d",
+				spikeKWSeen, spikeJSON(baseIDs), baseTotal)
+		}
+		for _, spelling := range []string{spikeKWSeen, spikeKWSeenStored, "\\seen", "$Seen", spikeKWFlagged, "$flagged"} {
+			ids, total, m := s.queryFilter(t, map[string]any{"inMailbox": kwBox, "hasKeyword": spelling})
+			if m.isError {
+				t.Errorf("hasKeyword(%q) 报错 %s：%s", spelling, m.typ, truncate(m.desc))
+				continue
+			}
+			if total != 1 || len(ids) != 1 || ids[0] != seenID {
+				t.Errorf(`hasKeyword(%q) 在邮箱 %s 里应当只命中那封标了记的信 %s（实测 \Seen/$seen/\seen/$Seen 四种拼写命中同一批，`+
+					"大小写与两种写法都不敏感）：total=%d ids=%s", spelling, kwBox, seenID, total, spikeJSON(ids))
+			}
+			nids, ntotal, nm := s.queryFilter(t, map[string]any{"inMailbox": kwBox, "notKeyword": spelling})
+			if nm.isError {
+				t.Errorf("notKeyword(%q) 报错 %s：%s", spelling, nm.typ, truncate(nm.desc))
+				continue
+			}
+			if spikeContains(nids, seenID) {
+				t.Errorf("notKeyword(%q) 竟然把有该关键字的 %s 也返回了（实测正是靠它筛未读）：ids=%s", spelling, seenID, spikeJSON(nids))
+			}
+			if len(nids) != 1 || nids[0] != unseenID || ntotal != 1 {
+				t.Errorf(`notKeyword(%q) 应当恰好返回那封没标记的信 %s（实测 total=1、ids 就是它）：total=%d ids=%s`, spelling, unseenID, ntotal, spikeJSON(nids))
+			}
+		}
+		if spikeContains(baseIDs, unseenID) {
+			t.Errorf("hasKeyword(%q) 把没标记的那封也捞进来了（实测未读那封不在结果里）：ids=%s", spikeKWSeen, spikeJSON(baseIDs))
+		}
 	})
 
-	t.Run("A10 发信链路形状（EmailSubmission/set）", func(t *testing.T) {
+	t.Run("A10 发信链路：EmailSubmission/set 不收任何级联字段，草稿要客户端自己搬", func(t *testing.T) {
 		if !s.hasIdentity {
-			t.Skipf("这台实例卡在 bootstrap 模式，唯一账号没有邮件地址 → Identity/get %s，"+
-				"发信链路整条跑不通。**跳过 ≠ 通过**：created.submission 是对象、undoStatus=pending 这些形状在这台上没判定过。",
-				s.identityWhy)
+			t.Skipf("这台实例没有可用身份（Identity/get %s），发信链路整条跑不通。**跳过 ≠ 通过**。", s.identityWhy)
 			return
 		}
 		if os.Getenv("NEXADMIN_MAIL_SPIKE_SEND") == "" {
-			t.Skip("身份可用，但这条会把邮件真的投递出去（实测 queue.authenticated-message-queued → delivery 250），" +
+			t.Skip("身份可用，但这条会把邮件真的投递出去（实测会走 SMTP：拿不到人就回 550 并写进 deliveryStatus），" +
 				"闸门默认不投信：需要时设 NEXADMIN_MAIL_SPIKE_SEND=1 再跑。**跳过 ≠ 通过**。")
 			return
 		}
-		home := s.homeMailbox(t)
-		ids := s.call1(t, []string{spikeCoreURN, spikeMailURN, spikeSubmitURN}, "Identity/get",
-			map[string]any{"accountId": s.accountID, "properties": []string{"id", "email", "name"}}, "ids")
-		if ids.isError {
-			t.Fatalf("Identity/get 报错 %s：%s", ids.typ, truncate(ids.desc))
+		drafts := s.mailboxWithRole(t, "drafts")
+		sent := s.mailboxWithRole(t, "sent")
+
+		// 身份与收件人：收件人用**本域一定不存在的本地部分**，保证只会产生退信，不会真发到谁的邮箱。
+		identityID, identityEmail := s.firstIdentity(t)
+		at := strings.Index(identityEmail, "@")
+		if at <= 0 {
+			t.Fatalf("身份 %q 的地址 %q 没有域名，造不出收件人", identityID, identityEmail)
 		}
-		list, _ := ids.payload["list"].([]any)
-		if len(list) == 0 {
-			t.Fatalf("探测说有身份，这里却空了（前提不成立）：%s", ids.brief())
-		}
-		first, _ := list[0].(map[string]any)
-		identityID, _ := first["id"].(string)
-		if identityID == "" {
-			t.Fatalf("Identity 里没有 id：%s", spikeJSON(first))
-		}
-		// #别名 只在**同一个请求里**的上一条 set 之后有效（JMAP 的结果引用规则），
-		// 所以草稿与提交必须一批发；实测 create.emailId:"#别名" 可用。
-		_, raw, ms := s.call(t, []string{spikeCoreURN, spikeMailURN, spikeSubmitURN}, []any{
-			[]any{"Email/set", map[string]any{
-				"accountId": s.accountID,
-				"create":    map[string]any{"send": s.draftObj(home, s.subject("submission"), true)},
-			}, "draft"},
-			[]any{"EmailSubmission/set", map[string]any{
-				"accountId": s.accountID,
-				"create":    map[string]any{"submission": map[string]any{"identityId": identityID, "emailId": "#send"}},
-			}, "sub"},
+		rcpt := fmt.Sprintf("spike-no-such-user-%d@%s", time.Now().Unix(), identityEmail[at+1:])
+
+		// ---- 1. 只给 {identityId, emailId:#别名}：提交成功，且 undoStatus 直接就是 final（没有撤销窗口） ----
+		// #别名 只在**同一个请求里**的上一条 set 之后有效，所以草稿与提交必须一批发（这条路实测可用）。
+		draftM, subM := s.submitBatch(t, "send", s.draftObj(drafts, s.subject("submission"), rcpt), map[string]any{
+			"identityId": identityID, "emailId": "#send",
 		})
-		draftRes, ok1 := spikeFind(ms, "draft")
-		sub, ok2 := spikeFind(ms, "sub")
-		if !ok1 || !ok2 {
-			t.Fatalf("两批方法响应没解析出来：%s", truncate(raw))
+		if draftM.isError {
+			t.Fatalf("草稿都建不出来（Email/set %s：%s）", draftM.typ, truncate(draftM.desc))
 		}
-		if draftID, _ := draftRes.mapAt("created")["send"].(map[string]any); draftID != nil {
-			if id, _ := draftID["id"].(string); id != "" {
-				s.track(id) // 草稿也要收掉（没有配 onSuccessDestroyEmail，这里自己删）
-			}
+		draftID := spikeCreatedID(draftM, "send")
+		if draftID == "" {
+			t.Fatalf("Email/set.create 没回 id：%s", draftM.brief())
 		}
-		if draftRes.isError {
-			t.Fatalf("草稿都建不出来（Email/set %s：%s）", draftRes.typ, truncate(draftRes.desc))
+		s.track(draftID)
+		if subM.isError {
+			t.Fatalf("EmailSubmission/set 方法层报错 %s：%s", subM.typ, truncate(subM.desc))
 		}
-		if sub.isError {
-			t.Fatalf("EmailSubmission/set 方法层报错 %s：%s", sub.typ, truncate(sub.desc))
+		if nc := spikeObjectError(subM, "sub"); nc.typ != "" {
+			t.Fatalf("只给 identityId+emailId 的提交都被拒了（实测这是唯一能成功的形状）：type=%s properties=%s desc=%s",
+				nc.typ, spikeJSON(nc.fields), truncate(nc.desc))
 		}
-		if sub.hasIn("notCreated", "submission") {
-			t.Errorf("发信没成：notCreated=%s", spikeJSON(sub.payload["notCreated"]))
-			return
+		created := subM.mapAt("created")
+		v, okSub := created["sub"]
+		if !okSub {
+			t.Fatalf("created 里没有 submission：%s", subM.brief())
 		}
-		v, ok := sub.mapAt("created")["submission"]
-		if !ok {
-			t.Errorf("created 里没有 submission：%s", sub.brief())
-			return
-		}
-		o, isObj := v.(map[string]any)
+		sub, isObj := v.(map[string]any)
 		if !isObj {
 			t.Errorf("created.submission 不是对象而是 %s：前端要从里面取 id/undoStatus", spikeJSON(v))
 			return
 		}
-		if sid, _ := o["id"].(string); sid != "" {
-			s.trackSubmission(sid)
-		} else {
+		sid, _ := sub["id"].(string)
+		if sid == "" {
 			t.Errorf("created.submission 没有 id 字段：%s", spikeJSON(v))
+		} else {
+			s.trackSubmission(sid)
 		}
-		if st, _ := o["undoStatus"].(string); st != "pending" {
-			t.Errorf("created.submission.undoStatus = %q，实测是 pending（前端据此显示「可撤销」）：%s", st, spikeJSON(v))
+		// 旧记录写的是 pending（前端据此显示「可撤销」）——实测这台机器直接就是 final，没有撤销窗口。
+		if st, _ := sub["undoStatus"].(string); st != "final" {
+			t.Errorf("created.submission.undoStatus = %q，实测是 final（这台服务器没有撤销窗口，界面上的「撤销发送」按它显示就是假的）：%s",
+				st, spikeJSON(v))
 		}
+		if sa, _ := sub["sendAt"].(string); sa == "" {
+			t.Errorf("created.submission 没有 sendAt（实测有，形如 2026-10-19T02:39:28Z）：%s", spikeJSON(v))
+		}
+
+		// ---- 2. 提交成功 ≠ 草稿离开 Drafts：不会自动进已发送，移动只能客户端自己补 ----
+		now := s.getEmail(t, draftID, []string{"id", "mailboxIds"})
+		boxes := spikeTrueKeys(now["mailboxIds"])
+		if !spikeContains(boxes, drafts) {
+			t.Errorf("提交后草稿的 mailboxIds 里居然没有 Drafts %s（实测它原地不动，仍是 {%q:true}）：%s", drafts, drafts, spikeJSON(now["mailboxIds"]))
+		}
+		if spikeContains(boxes, sent) {
+			t.Errorf("提交后草稿自己进了已发送 %s（实测不会自动移动，只有客户端补一次 Email/set 才会）：%s", sent, spikeJSON(now["mailboxIds"]))
+		}
+
+		// ---- 3. 级联字段一个都不收（这推翻了两条旧记录：既不是「引用不存在的对象时静默忽略」，也不是「能用来搬草稿」） ----
+		// 六种写法各建一份草稿单独提交：真实 id 键、#真实id 键、只 mailboxIds、只 keywords、两者都给、二元数组形式，
+		// 外加 onSuccessDestroyEmail。实测一律 notCreated，properties 里只有那个字段名本身，与对象在不在无关。
+		cascadeCases := []struct {
+			label string
+			build func(d string) map[string]any
+			field string
+		}{
+			{"onSuccessUpdateEmail 按邮件真实 id 键", func(d string) map[string]any {
+				return map[string]any{"identityId": identityID, "emailId": d,
+					"onSuccessUpdateEmail": map[string]any{d: map[string]any{"mailboxIds": map[string]any{sent: true}}}}
+			}, "onSuccessUpdateEmail"},
+			{"onSuccessUpdateEmail 只给 keywords", func(d string) map[string]any {
+				return map[string]any{"identityId": identityID, "emailId": d,
+					"onSuccessUpdateEmail": map[string]any{d: map[string]any{"keywords": map[string]any{spikeKWKeep: true}}}}
+			}, "onSuccessUpdateEmail"},
+			{"onSuccessUpdateEmail 用 #邮件id 键", func(d string) map[string]any {
+				return map[string]any{"identityId": identityID, "emailId": d,
+					"onSuccessUpdateEmail": map[string]any{"#" + d: map[string]any{"mailboxIds": map[string]any{sent: true}}}}
+			}, "onSuccessUpdateEmail"},
+			{"onSuccessUpdateEmail 二元数组形式", func(d string) map[string]any {
+				return map[string]any{"identityId": identityID, "emailId": d,
+					"onSuccessUpdateEmail": []any{d, map[string]any{"mailboxIds": map[string]any{sent: true}}}}
+			}, "onSuccessUpdateEmail"},
+			{"onSuccessUpdateEmail mailboxIds + keywords 都给", func(d string) map[string]any {
+				return map[string]any{"identityId": identityID, "emailId": d,
+					"onSuccessUpdateEmail": map[string]any{d: map[string]any{
+						"mailboxIds": map[string]any{sent: true}, "keywords": map[string]any{spikeKWKeep: true}}}}
+			}, "onSuccessUpdateEmail"},
+			{"onSuccessDestroyEmail", func(d string) map[string]any {
+				return map[string]any{"identityId": identityID, "emailId": d, "onSuccessDestroyEmail": []any{d}}
+			}, "onSuccessDestroyEmail"},
+		}
+		for _, c := range cascadeCases {
+			did := s.createEmail(t, "a10-cascade", s.draftObj(drafts, s.subject("a10-cascade"), rcpt))
+			subRes := s.submitOne(t, c.build(did))
+			if subRes.isError {
+				t.Errorf("%s：EmailSubmission/set 回的是方法层 error %s：%s（实测是方法层 ok + 对象级 notCreated）",
+					c.label, subRes.typ, truncate(subRes.desc))
+				continue
+			}
+			nc := spikeObjectError(subRes, "sub")
+			if nc.typ == "" {
+				t.Errorf("%s：EmailSubmission/set.create 竟然接受了这个级联字段（实测六种写法一律 notCreated invalidProperties）：%s",
+					c.label, subRes.brief())
+				if sid := spikeCreatedID(subRes, "sub"); sid != "" {
+					s.trackSubmission(sid)
+				}
+				continue
+			}
+			if nc.typ != "invalidProperties" {
+				t.Errorf("%s：失败类型是 %q，实测是 invalidProperties：%s", c.label, nc.typ, truncate(nc.desc))
+			}
+			if !spikeSameStrings(nc.fields, []string{c.field}) {
+				t.Errorf("%s：properties 是 %s，实测只列 [%s] 这一个字段名（与对象在不在、键怎么拼都无关）",
+					c.label, spikeJSON(nc.fields), c.field)
+			}
+			if nc.desc != "Field could not be set." {
+				t.Errorf("%s：文案是 %q，实测是 \"Field could not be set.\"：%s", c.label, nc.desc, truncate(nc.desc))
+			}
+			// 提交被拒，草稿照旧留在 Drafts：级联没有「半个动作」发生。
+			after := s.getEmail(t, did, []string{"id", "mailboxIds"})
+			if !spikeContains(spikeTrueKeys(after["mailboxIds"]), drafts) {
+				t.Errorf("%s 被拒之后草稿 %s 反而离开了 Drafts（实测不动）：%s", c.label, did, spikeJSON(after["mailboxIds"]))
+			}
+		}
+
+		// ---- 4. 同一批次里「Email/set 建草稿 + EmailSubmission/set 用 #别名 提交」是可行的：被拒的只是级联字段 ----
+		{
+			draftRes, subRes := s.submitBatch(t, "mixed", s.draftObj(drafts, s.subject("a10-mixed"), rcpt), map[string]any{
+				"identityId": identityID, "emailId": "#mixed",
+				"onSuccessUpdateEmail": map[string]any{"#mixed": map[string]any{"keywords": map[string]any{spikeKWKeep: true}}},
+			})
+			if did := spikeCreatedID(draftRes, "mixed"); did == "" {
+				t.Errorf("带级联字段的那一批里草稿没建出来（实测 Email/set 照样成功，只有 submission 进 notCreated）：%s", draftRes.brief())
+			} else {
+				s.track(did)
+			}
+			nc := spikeObjectError(subRes, "sub")
+			if nc.typ == "" || !spikeSameStrings(nc.fields, []string{"onSuccessUpdateEmail"}) {
+				t.Errorf("同批 #别名 + 级联字段的形状变了：notCreated=%s（实测 invalidProperties + properties [\"onSuccessUpdateEmail\"]）",
+					spikeJSON(subRes.payload["notCreated"]))
+			}
+			if sid := spikeCreatedID(subRes, "sub"); sid != "" {
+				s.trackSubmission(sid)
+			}
+		}
+
+		// ---- 5. EmailSubmission/get 的投递状态是真的（发信状态界面可以照它显示） ----
+		if sid == "" {
+			t.Errorf("没有 submission id，投递状态无从判定（前面已判红）")
+			return
+		}
+		var got map[string]any
+		for attempt := 0; attempt < 6; attempt++ {
+			got = s.getSubmission(t, sid)
+			if spikeLen(got["deliveryStatus"]) > 0 {
+				break
+			}
+			time.Sleep(400 * time.Millisecond)
+		}
+		if ev, _ := got["emailId"].(string); ev != "" && ev != draftID {
+			t.Errorf("EmailSubmission/get.emailId = %q，应当等于提交里那个草稿 id %q", ev, draftID)
+		}
+		if ev, _ := got["identityId"].(string); ev != "" && ev != identityID {
+			t.Errorf("EmailSubmission/get.identityId = %q，应当等于用的身份 id %q", ev, identityID)
+		}
+		if st, _ := got["undoStatus"].(string); st != "final" {
+			t.Errorf("EmailSubmission/get.undoStatus = %q，实测是 final（没有撤销窗口）：%s", st, spikeJSON(got))
+		}
+		ds := spikeMap(got["deliveryStatus"])
+		entry, has := ds[rcpt]
+		if !has {
+			t.Errorf("deliveryStatus 里没有收件人 %s 这一项（实测按收件人地址键，这台机器当场就写了 550）：%s",
+				rcpt, spikeJSON(got["deliveryStatus"]))
+			return
+		}
+		item := spikeMap(entry)
+		delivered, _ := item["delivered"].(string)
+		if delivered == "" {
+			t.Errorf("deliveryStatus[%s] 没有 delivered（实测形如 {\"delivered\":\"no\",\"smtpReply\":\"550 …\",\"displayed\":\"unknown\"}）：%s",
+				rcpt, spikeJSON(entry))
+		}
+		if _, has := item["displayed"]; !has {
+			t.Errorf("deliveryStatus[%s] 连 displayed 键都没有（实测值为 \"unknown\"）：%s", rcpt, spikeJSON(entry))
+		}
+		if delivered == "no" {
+			if reply, _ := item["smtpReply"].(string); reply == "" {
+				t.Errorf("delivered=no 却没有 smtpReply（实测就是拒绝原文，形如 550 5.1.2 Mailbox does not exist.）：%s", spikeJSON(entry))
+			}
+		}
+		t.Logf("投递状态实测：delivered=%q displayed=%v smtpReply=%q（外部可达性与 IP 信誉仍只有部署方能测）",
+			delivered, item["displayed"], item["smtpReply"])
 	})
 
-	// 4) 剩下的必须由人在目标网络里验的项（其余都在本地 0.16.26 上实测过了）。
+	// 4) 剩下的必须由人在目标网络里验的项。A9（正文读写）与 A10（发信链路与级联）已经在
+	//    正常模式、完成 bootstrap、有真实邮箱账号的 0.16.26 上判定过了，不再挂在「未确认」里。
 	for _, item := range []string{
-		"出站 25 端口真实可达性与 IP 段信誉（只有部署方能测）",
-		fmt.Sprintf("A9 正文读回（fetchBodyValues + partList 的 blobId: partId 是否可疑）——需要一台索引正常的服务器；本机判定=%v", s.queryOK),
-		fmt.Sprintf("A10 发信链路与发信后的级联/筛选匹配名——需要一台已完成初始化、有邮件地址的服务器；本机身份=%v", s.hasIdentity),
+		"出站 25 端口真实可达性与 IP 段信誉（只有部署方能在目标网络里测；本机只能看到 SMTP 真的尝试了并拿到 550）",
+		fmt.Sprintf("A10 的形状判定需要显式开投信：NEXADMIN_MAIL_SPIKE_SEND=1（本机身份=%v，判定值=%s）",
+			s.hasIdentity, s.identityWhy),
 	} {
 		t.Logf("仍未确认：%s", item)
 	}
-	t.Log("已实测：管理面走 /jmap/ 且 x: 形状、数据面只认 Basic、EmailSubmission 可用、" +
+	t.Log("已实测：管理面走 /jmap/ 且 x: 形状、数据面只认 Basic、EmailSubmission 可用、正文写入用 subParts、" +
+		"正文读取只能按部件 blobId 下载、preview 可用、提交级联字段一律被拒、" +
 		"ManageSieve 只广播 OAUTHBEARER/XOAUTH2（邮箱口令登不进去）、社区版无反病毒集成、SCIM 是企业版专属")
 }
 
@@ -799,7 +1226,8 @@ func spikeReverse(m map[string]string) map[string]string {
 type spike struct {
 	hc          *http.Client
 	api         string
-	download    string
+	uploadURL   string // session 的 uploadUrl 模板（附件与二进制部件要先拿到真 blob）
+	download    string // session 的 downloadUrl 模板（这台服务器上读正文只认它）
 	cred        string
 	accountID   string
 	queryOK     bool
@@ -888,8 +1316,10 @@ func (s *spike) raw(t *testing.T, using []string, calls []any) (int, string) {
 }
 
 // probeIndex：这台实例的 Email/query 到底能不能用（参数完全合法的一条）。
-// 探针实例的搜索/解析链是坏的（它自己的日志写 Account ID must be specified before other filters），
-// 凡依赖查询/正文的用例据此 Skipf，而不是假装通过。
+// 早期那台探针实例的搜索/解析链是坏的（它自己的日志写 Account ID must be specified before other filters），
+// A1/A2 据此把「真的能查出结果」那半条降级为 Logf，而不是假装通过。
+// 注意：**在这两台机器之间，坏实例的观测曾被当成服务器行为写进文档**（preview、bodyValues、级联），
+// 现在 A9/A10 与 README 都已按正常模式实例的实测改正；坏实例只该影响判定宽度，不该产出结论。
 func (s *spike) probeIndex(t *testing.T) (bool, string) {
 	t.Helper()
 	m := s.call1(t, spikeMailUsing, "Email/query",
@@ -901,8 +1331,8 @@ func (s *spike) probeIndex(t *testing.T) (bool, string) {
 }
 
 // probeIdentities：这台机器有没有可用的 Identity。
-// 探针实例卡在 bootstrap 模式，唯一账号没有邮件地址 → 建不出 Identity（E-mail address not configured），
-// 所以发信链路与正文相关断言都挂在这个条件上。
+// 卡在 bootstrap 模式的实例，唯一账号没有邮件地址 → 建不出 Identity（E-mail address not configured），
+// 发信链路整条跑不通，A10 据此 Skipf 并写清「跳过 ≠ 通过」。
 func (s *spike) probeIdentities(t *testing.T) (bool, string) {
 	t.Helper()
 	m := s.call1(t, []string{spikeCoreURN, spikeMailURN, spikeSubmitURN}, "Identity/get",
@@ -917,23 +1347,52 @@ func (s *spike) probeIdentities(t *testing.T) (bool, string) {
 	return true, fmt.Sprintf("%d 个身份", len(list))
 }
 
+// firstIdentity 取本账号第一个身份的 id 与邮件地址（实测 Identity/get 会把主地址与每个别名各回成一个身份）。
+func (s *spike) firstIdentity(t *testing.T) (string, string) {
+	t.Helper()
+	m := s.call1(t, []string{spikeCoreURN, spikeMailURN, spikeSubmitURN}, "Identity/get",
+		map[string]any{"accountId": s.accountID, "properties": []string{"id", "email", "name"}}, "ident1")
+	if m.isError {
+		t.Fatalf("Identity/get 报错 %s：%s", m.typ, truncate(m.desc))
+	}
+	list := spikeList(m.payload["list"])
+	if len(list) == 0 {
+		t.Fatalf("探测说有身份，这里却空了（前提不成立）：%s", m.brief())
+	}
+	first := spikeMap(list[0])
+	id, _ := first["id"].(string)
+	email, _ := first["email"].(string)
+	if id == "" {
+		t.Fatalf("Identity 里没有 id：%s", spikeJSON(first))
+	}
+	return id, email
+}
+
 // homeMailbox 取本账号的收件箱 id（不硬编码：换一台机器 id 不一定是 a）。
 func (s *spike) homeMailbox(t *testing.T) string {
+	return s.mailboxWithRole(t, "inbox")
+}
+
+// mailboxWithRole 按 role 找邮箱（inbox / drafts / sent …）。发信那条闸门要知道草稿箱与已发送箱的 id，
+// 而这两个 id 在不同机器上都不一定是 d 与 e，所以一律现查。
+func (s *spike) mailboxWithRole(t *testing.T, role string) string {
 	t.Helper()
-	if s.inbox != "" {
+	if role == "inbox" && s.inbox != "" {
 		return s.inbox
 	}
 	m := s.call1(t, spikeMailUsing, "Mailbox/get",
-		map[string]any{"accountId": s.accountID, "properties": []string{"id", "role", "name"}}, "mbx")
+		map[string]any{"accountId": s.accountID, "properties": []string{"id", "role", "name"}}, "mbx-"+role)
 	if m.isError {
 		t.Fatalf("Mailbox/get 报错 %s：%s", m.typ, truncate(m.desc))
 	}
 	for _, v := range spikeList(m.payload["list"]) {
-		mb, _ := v.(map[string]any)
-		if mb["role"] == "inbox" {
+		mb := spikeMap(v)
+		if mb["role"] == role {
 			if id, _ := mb["id"].(string); id != "" {
-				s.inbox = id
-				return s.inbox
+				if role == "inbox" {
+					s.inbox = id
+				}
+				return id
 			}
 		}
 	}
@@ -1022,19 +1481,20 @@ func (s *spike) getEmail(t *testing.T, id string, props []string) map[string]any
 	return e
 }
 
-// getBody 按前端列表/详情页的取法读正文：不给 properties，fetchBodyValues:true + 正常正值。
-func (s *spike) getBody(t *testing.T, id string, maxBytes int) map[string]any {
+// getEmailArgs 是 Email/get 的任意取法（extra 直接并进参数：properties / fetchBodyValues / maxBodyValueBytes）。
+func (s *spike) getEmailArgs(t *testing.T, id string, extra map[string]any) map[string]any {
 	t.Helper()
-	m := s.call1(t, spikeMailUsing, "Email/get", map[string]any{
-		"accountId": s.accountID, "ids": []string{id},
-		"fetchBodyValues": true, "maxBodyValueBytes": maxBytes,
-	}, "body-"+id)
+	args := map[string]any{"accountId": s.accountID, "ids": []string{id}}
+	for k, v := range extra {
+		args[k] = v
+	}
+	m := s.call1(t, spikeMailUsing, "Email/get", args, "getx-"+id)
 	if m.isError {
-		t.Fatalf("Email/get 正文 %s 报错 %s：%s", id, m.typ, truncate(m.desc))
+		t.Fatalf("Email/get %s（参数 %s）报错 %s：%s", id, spikeJSON(extra), m.typ, truncate(m.desc))
 	}
 	list := spikeList(m.payload["list"])
 	if len(list) == 0 {
-		t.Fatalf("Email/get 正文 %s 没读到（notFound=%s）", id, spikeJSON(m.payload["notFound"]))
+		t.Fatalf("Email/get %s 没读到（notFound=%s）", id, spikeJSON(m.payload["notFound"]))
 	}
 	e, _ := list[0].(map[string]any)
 	return e
@@ -1054,66 +1514,156 @@ func (s *spike) emailState(t *testing.T, id string) string {
 	return st
 }
 
-// draftObj 复刻 web/src/pages/mail/jmap.ts 的 buildDraftCreate/partList：
-// withBlobID=true 就是前端现在发的那一行 blobId: partId，false 是规范写法的参照组。
-func (s *spike) draftObj(home, subj string, withBlobID bool) map[string]any {
-	textPart, htmlPart := "tp1", "hp1"
-	textVal := "spike plain body: " + subj
-	htmlVal := "<p>spike html body: " + subj + "</p>"
-	plain := map[string]any{"partId": textPart, "type": "text/plain", "size": len(textVal)}
-	rich := map[string]any{"partId": htmlPart, "type": "text/html", "size": len(htmlVal)}
-	if withBlobID {
-		plain["blobId"] = textPart
-		rich["blobId"] = htmlPart
-	}
-	return map[string]any{
-		"mailboxIds":    map[string]any{home: true},
-		"keywords":      map[string]any{spikeKWSeen: false},
-		"subject":       subj,
-		"sentAt":        time.Now().UTC().Format(time.RFC3339),
-		"bodyStructure": map[string]any{"type": "multipart/alternative", "parts": []any{plain, rich}},
-		"bodyValues": map[string]any{
-			textPart: map[string]any{"partId": textPart, "value": textVal},
-			htmlPart: map[string]any{"partId": htmlPart, "value": htmlVal},
-		},
-	}
+// tryCreate 建一封邮件，但**不**在失败时 Fatalf：负向探针（假 blobId、顶层 blobId）要看的是 notCreated 的形状。
+// 成功的那条要自己 track，别让它在别人实例上留垃圾。
+func (s *spike) tryCreate(t *testing.T, alias string, obj map[string]any) spikeMethod {
+	t.Helper()
+	return s.call1(t, spikeMailUsing, "Email/set",
+		map[string]any{"accountId": s.accountID, "create": map[string]any{alias: obj}}, "c-"+alias)
 }
 
-// logMIME 下载这封邮件的 blob：正文到底是在 create 时就丢了，还是只在读回时读不到，这条能分开。
-// 只记录、不判定（这台实例的解析链本身是坏的，判红了也说明不了协议）。
-func (s *spike) logMIME(t *testing.T, email map[string]any, label string) {
+// uploadBlob 上传一个真 blob（附件与二进制的正文部件必须引用它），返回 blobId 与 size。
+func (s *spike) uploadBlob(t *testing.T, content, contentType string) (string, int64) {
 	t.Helper()
-	blobID, _ := email["blobId"].(string)
-	if blobID == "" || s.download == "" {
-		t.Logf("%s 的 MIME 下载跳过（没有 blobId 或 download 模板）", label)
-		return
+	u := Expand(strings.ReplaceAll(s.uploadURL, "{accountId}", s.accountID), nil)
+	req, err := http.NewRequest(http.MethodPost, u, strings.NewReader(content))
+	if err != nil {
+		t.Fatalf("构造上传请求失败: %v", err)
+	}
+	req.Header.Set("Authorization", basicHeader(s.cred))
+	req.Header.Set("Content-Type", contentType)
+	res, err := s.hc.Do(req)
+	if err != nil {
+		t.Fatalf("上传 blob 失败: %v", err)
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("上传状态 %d: %s", res.StatusCode, truncate(string(body)))
+	}
+	var uploaded struct {
+		BlobID string `json:"blobId"`
+		Size   int64  `json:"size"`
+	}
+	if err := json.Unmarshal(body, &uploaded); err != nil || uploaded.BlobID == "" {
+		t.Fatalf("上传响应里没有 blobId: %s", truncate(string(body)))
+	}
+	return uploaded.BlobID, uploaded.Size
+}
+
+// downloadBody 按 session 的 downloadUrl 模板下载一个 blob。实测两种用法：
+// 邮件的 blobId 拿到整封 MIME；**部件自己的 blobId + accept=该部件 type 直接拿到该部件正文**。
+// 非 200 一律 Fatalf：这条路是这台服务器上读正文的唯一出路，读不到就是事实变了。
+func (s *spike) downloadBody(t *testing.T, blobID, accept string) string {
+	t.Helper()
+	if blobID == "" {
+		t.Fatalf("要下载 blob 但没有 blobId（accept=%s）", accept)
 	}
 	u := Expand(s.download, map[string]string{
-		"accountId": s.accountID, "blobId": blobID, "type": "text/plain", "name": "spike.eml",
+		"accountId": s.accountID, "blobId": blobID, "type": accept, "name": "spike.bin",
 	})
 	req, err := http.NewRequest(http.MethodGet, u, nil)
 	if err != nil {
-		t.Logf("%s 的 MIME 下载构造失败: %v", label, err)
-		return
+		t.Fatalf("构造下载请求失败: %v", err)
 	}
 	req.Header.Set("Authorization", basicHeader(s.cred))
 	res, err := s.hc.Do(req)
 	if err != nil {
-		t.Logf("%s 的 MIME 下载失败: %v", label, err)
-		return
+		t.Fatalf("下载 blob %s 失败（模板 %q 展开后是 %q）: %v", spikeShort(blobID), s.download, u, err)
 	}
 	defer res.Body.Close()
 	body, _ := io.ReadAll(res.Body)
-	// 数一下 MIME 边界行：multipart 的部件数 = 边界行数 - 1。只剩一对闭合边界 = 一个部件都没写进去。
-	flat := strings.ReplaceAll(string(body), "\r\n", "\n")
-	boundaries := 0
-	for _, line := range strings.Split(flat, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "--") {
-			boundaries++
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("下载 blob %s（accept=%s）状态 %d: %s", spikeShort(blobID), accept, res.StatusCode, truncate(string(body)))
+	}
+	return string(body)
+}
+
+// queryFilter 跑一条带 filter 的 Email/query（算总数）。**不**在方法层报错时 Fatalf，交给调用方判。
+func (s *spike) queryFilter(t *testing.T, filter map[string]any) ([]string, int, spikeMethod) {
+	t.Helper()
+	m := s.call1(t, spikeMailUsing, "Email/query", map[string]any{
+		"accountId": s.accountID, "filter": filter, "calculateTotal": true, "limit": 50,
+	}, "q")
+	ids := make([]string, 0, spikeLen(m.payload["ids"]))
+	for _, v := range spikeList(m.payload["ids"]) {
+		if id, ok := v.(string); ok {
+			ids = append(ids, id)
 		}
 	}
-	t.Logf("%s 的 MIME 原文 %d 字节，边界行 %d 个 ⇒ 部件约 %d 个（索引无关的直接证据：部件为 0 就说明正文在 create 时就丢了，"+
-		"不是读回读不到）", label, len(body), boundaries, boundaries-1)
+	total, _ := m.payload["total"].(float64)
+	return ids, int(total), m
+}
+
+// submitBatch 一批两发：Email/set 建草稿（别名 draftAlias）+ EmailSubmission/set 提交（别名固定 sub）。
+// 实测 create.emailId:"#别名" 这条路本身可用，被拒的只是级联字段。
+func (s *spike) submitBatch(t *testing.T, draftAlias string, draftObj map[string]any, subCreate map[string]any) (spikeMethod, spikeMethod) {
+	t.Helper()
+	_, raw, ms := s.call(t, []string{spikeCoreURN, spikeMailURN, spikeSubmitURN}, []any{
+		[]any{"Email/set", map[string]any{
+			"accountId": s.accountID,
+			"create":    map[string]any{draftAlias: draftObj},
+		}, "draft"},
+		[]any{"EmailSubmission/set", map[string]any{
+			"accountId": s.accountID,
+			"create":    map[string]any{"sub": subCreate},
+		}, "sub"},
+	})
+	draftRes, ok1 := spikeFind(ms, "draft")
+	subRes, ok2 := spikeFind(ms, "sub")
+	if !ok1 || !ok2 {
+		t.Fatalf("一批两发的响应没解析出 draft/sub 两条：%s", truncate(raw))
+	}
+	return draftRes, subRes
+}
+
+// submitOne 只发一条 EmailSubmission/set（草稿已在上一请求里建好，这里按真实 id 引用）。
+func (s *spike) submitOne(t *testing.T, subCreate map[string]any) spikeMethod {
+	t.Helper()
+	return s.call1(t, []string{spikeCoreURN, spikeMailURN, spikeSubmitURN}, "EmailSubmission/set",
+		map[string]any{"accountId": s.accountID, "create": map[string]any{"sub": subCreate}}, "sub-one")
+}
+
+// getSubmission 读一条投递记录（投递状态、undoStatus 都在这里面）。
+func (s *spike) getSubmission(t *testing.T, id string) map[string]any {
+	t.Helper()
+	m := s.call1(t, []string{spikeCoreURN, spikeMailURN, spikeSubmitURN}, "EmailSubmission/get", map[string]any{
+		"accountId":  s.accountID,
+		"ids":        []string{id},
+		"properties": []string{"id", "emailId", "identityId", "threadId", "undoStatus", "deliveryStatus", "sendAt"},
+	}, "sub-get")
+	if m.isError {
+		t.Fatalf("EmailSubmission/get %s 报错 %s：%s", id, m.typ, truncate(m.desc))
+	}
+	list := spikeList(m.payload["list"])
+	if len(list) == 0 {
+		t.Fatalf("EmailSubmission/get %s 没读到（notFound=%s）", id, spikeJSON(m.payload["notFound"]))
+	}
+	e, _ := list[0].(map[string]any)
+	return e
+}
+
+// draftObj 是发信链路的草稿夹具：放进指定邮箱（实测草稿箱）、带收件人、正文用**实测有效的 subParts 写法**。
+// 不再复刻 web/src/pages/mail/draft.ts 的 parts + blobId:partId —— A9 已经证明那个形状建出来是空身体。
+func (s *spike) draftObj(box, subj, rcpt string) map[string]any {
+	obj := map[string]any{
+		"mailboxIds": map[string]any{box: true},
+		"keywords":   map[string]any{spikeKWSeen: false},
+		"subject":    subj,
+		"sentAt":     time.Now().UTC().Format(time.RFC3339),
+		"bodyStructure": map[string]any{"type": "multipart/alternative", "subParts": []any{
+			map[string]any{"partId": "tp1", "type": "text/plain"},
+			map[string]any{"partId": "hp1", "type": "text/html"},
+		}},
+		"bodyValues": map[string]any{
+			"tp1": map[string]any{"value": "spike plain body: " + subj},
+			"hp1": map[string]any{"value": "<p>spike html body: " + subj + "</p>"},
+		},
+	}
+	if rcpt != "" {
+		obj["to"] = []any{map[string]any{"email": rcpt}}
+	}
+	return obj
 }
 
 func (s *spike) track(emailID string)      { s.emails = append(s.emails, emailID) }
@@ -1293,15 +1843,146 @@ func spikeLen(v any) int {
 
 func spikeEmpty(v any) bool { return spikeLen(v) == 0 }
 
-// spikeFirstBodyValue 取 bodyValues 里第一个非空的 value 字符串。
-func spikeFirstBodyValue(email map[string]any) string {
-	for _, v := range spikeMap(email["bodyValues"]) {
-		item, _ := v.(map[string]any)
-		if s, _ := item["value"].(string); s != "" {
-			return s
+// spikeBodyPart 是 Email/get 读回来的一个正文部件。实测这台服务器只在这里给正文的入口：
+// bodyValues 永远是 {}，正文要拿 blobId 去 download。
+type spikeBodyPart struct {
+	partID string
+	blobID string
+	typ    string
+	size   int
+}
+
+func spikeBodyParts(v any) []spikeBodyPart {
+	out := make([]spikeBodyPart, 0, spikeLen(v))
+	for _, item := range spikeList(v) {
+		m := spikeMap(item)
+		out = append(out, spikeBodyPart{
+			partID: spikeStr(m["partId"]),
+			blobID: spikeStr(m["blobId"]),
+			typ:    spikeStr(m["type"]),
+			size:   spikeInt(m["size"]),
+		})
+	}
+	return out
+}
+
+// spikeObjectError 取 set 响应里 notCreated/notUpdated/notDestroyed 某个别名的错误记录。
+// 返回值的 typ 为空表示「没有这条错误记录」——负向探针据此判「服务器不再拒绝这个写法」。
+func spikeObjectError(m spikeMethod, alias string) spikeObjectErr {
+	for _, key := range []string{"notCreated", "notUpdated", "notDestroyed"} {
+		entry, ok := spikeMap(m.payload[key])[alias]
+		if !ok {
+			continue
+		}
+		e := spikeMap(entry)
+		typ, _ := e["type"].(string)
+		desc, _ := e["description"].(string)
+		out := spikeObjectErr{typ: typ, desc: desc}
+		for _, p := range spikeList(e["properties"]) {
+			if s, ok := p.(string); ok {
+				out.fields = append(out.fields, s)
+			}
+		}
+		return out
+	}
+	return spikeObjectErr{}
+}
+
+type spikeObjectErr struct {
+	typ    string
+	desc   string
+	fields []string
+}
+
+func spikeCreatedID(m spikeMethod, alias string) string {
+	v, ok := m.mapAt("created")[alias]
+	if !ok {
+		return ""
+	}
+	return spikeStr(spikeMap(v)["id"])
+}
+
+func spikeStr(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func spikeInt(v any) int {
+	switch x := v.(type) {
+	case float64:
+		return int(x)
+	case int:
+		return x
+	case int64:
+		return int(x)
+	}
+	return 0
+}
+
+// spikeShort 用于把 blobId 之类又长又随机的值放进错误信息（不把整串噪声糊在断言上）。
+func spikeShort(s string) string {
+	if len(s) <= 12 {
+		return s
+	}
+	return s[:12] + "…"
+}
+
+func spikeContains(hay []string, needle string) bool {
+	for _, v := range hay {
+		if v == needle {
+			return true
 		}
 	}
-	return ""
+	return false
+}
+
+func spikeSameStrings(got []string, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// spikeKeys 打印响应里出现的键（判断「这个属性到底给不给」最直接的办法）。
+func spikeKeys(m map[string]any) string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return strings.Join(out, ",")
+}
+
+func spikeKeysSorted(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// spikeBoundaryCount 数 MIME 里**不同**的 boundary（嵌套 multipart 每层一个）。
+// 只剩一对闭合边界 = 一个部件都没写进去，这正是 `parts:` 写法的样子。
+func spikeBoundaryCount(mime string) int {
+	seen := map[string]bool{}
+	for _, line := range strings.Split(strings.ReplaceAll(mime, "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "--") {
+			continue
+		}
+		tok := strings.TrimSuffix(strings.TrimPrefix(line, "--"), "--")
+		if tok == "" {
+			continue
+		}
+		seen[tok] = true
+	}
+	return len(seen)
 }
 
 func spikeJSON(v any) string {
