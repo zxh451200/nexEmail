@@ -1094,6 +1094,146 @@ func TestSpikeAgainstRealStalwart(t *testing.T) {
 			delivered, item["displayed"], item["smtpReply"])
 	})
 
+	t.Run("A11 编辑草稿：Email/set.update 只认 keywords 与 mailboxIds，内容改动只能 create+destroy 重建", func(t *testing.T) {
+		home := s.homeMailbox(t)
+
+		// ---- 1. 内容属性逐个都改不动 ----
+		// 实测（正常模式 0.16.26）每个属性单独发都是 notUpdated/invalidProperties，
+		// properties 里就是那个属性名本身；而且**一个坏属性会让整条 update 不落**
+		// （带 subject 的整张补丁里，连正文都没写进去）。所以「保存草稿」不能是 update。
+		contentCases := []struct {
+			name   string
+			patch  map[string]any
+			fields []string
+		}{
+			{"subject", map[string]any{"subject": "改了的主题"}, []string{"subject"}},
+			{"sentAt", map[string]any{"sentAt": time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)}, []string{"sentAt"}},
+			{"to", map[string]any{"to": []any{map[string]any{"email": "someone@probe.test"}}}, []string{"to"}},
+			{"cc", map[string]any{"cc": []any{map[string]any{"email": "someone@probe.test"}}}, []string{"cc"}},
+			{"from", map[string]any{"from": []any{map[string]any{"email": "someone@probe.test", "name": "改过的名字"}}}, []string{"from"}},
+			{"inReplyTo", map[string]any{"inReplyTo": []any{"<a11-ref@probe.test>"}}, []string{"inReplyTo"}},
+			{"references", map[string]any{"references": []any{"<a11-ref@probe.test>"}}, []string{"references"}},
+			{"messageId", map[string]any{"messageId": []any{"<a11-new@probe.test>"}}, []string{"messageId"}},
+			{"headers", map[string]any{"headers": map[string]any{"X-A11": []any{"1"}}}, []string{"headers"}},
+			{"bodyValues", map[string]any{"bodyValues": map[string]any{"tp1": map[string]any{"value": "只改值"}}}, []string{"bodyValues"}},
+			// 实测这条只报 bodyStructure：正文结构是那个「代表属性」，bodyValues 不单独点名。
+			{"bodyStructureAndValues", map[string]any{
+				"bodyStructure": map[string]any{"type": "multipart/alternative", "subParts": []any{
+					map[string]any{"partId": "tp2", "type": "text/plain"},
+				}},
+				"bodyValues": map[string]any{"tp2": map[string]any{"value": "换了一版正文"}},
+			}, []string{"bodyStructure"}},
+		}
+		for _, c := range contentCases {
+			id := s.createEmail(t, "a11-x", s.draftObj(home, s.subject("a11-"+c.name), ""))
+			m := s.emailSet(t, map[string]any{"update": map[string]any{id: c.patch}})
+			if _, ok := spikeMap(m.payload["updated"])[id]; ok {
+				t.Errorf("%s 竟然改得动（实测是整条被拒）：%s", c.name, spikeJSON(m.payload))
+				continue
+			}
+			oe := spikeObjectError(m, id)
+			if oe.typ != "invalidProperties" || !spikeSameStrings(oe.fields, c.fields) {
+				t.Errorf("%s 的失败形状与实测不符：type=%q fields=%v desc=%q（实测 type=invalidProperties、fields=%v）",
+					c.name, oe.typ, oe.fields, truncate(oe.desc), c.fields)
+			}
+		}
+
+		// 被拒不等于「什么都没发生」——必须证明旧值还在，否则就是静默半写。
+		guard := s.createEmail(t, "a11-g", s.draftObj(home, s.subject("a11-guard"), ""))
+		gm := s.emailSet(t, map[string]any{"update": map[string]any{guard: map[string]any{
+			"subject":  "不该出现的新主题",
+			"keywords": map[string]any{spikeKWSeen: true},
+		}}})
+		if _, ok := spikeMap(gm.payload["updated"])[guard]; ok {
+			t.Errorf("混着 subject 的补丁整条落下了（实测是整条不落）：%s", spikeJSON(gm.payload))
+		}
+		after := s.getEmail(t, guard, []string{"subject", "keywords"})
+		if spikeStr(after["subject"]) == "不该出现的新主题" {
+			t.Errorf("update 被拒却真的改了主题：%s", spikeJSON(after))
+		}
+		if spikeHasKeyword(after["keywords"], spikeKWSeen) {
+			t.Errorf("update 被拒却真的写了关键字（半写：keywords 落了、subject 没落）：%s", spikeJSON(after["keywords"]))
+		}
+
+		// ---- 2. 只有这两个属性可以，而且能同批 ----
+		ok1 := s.createEmail(t, "a11-o", s.draftObj(home, s.subject("a11-ok"), ""))
+		om := s.emailSet(t, map[string]any{"update": map[string]any{ok1: map[string]any{
+			"keywords":   map[string]any{spikeKWSeen: true, spikeKWKeep: true},
+			"mailboxIds": map[string]any{home: true},
+		}}})
+		if _, bad := spikeMap(om.payload["updated"])[ok1]; !bad {
+			t.Errorf("keywords+mailboxIds 同批发应该成功（移动与标已读就靠这条）：notUpdated=%s", spikeJSON(om.payload["notUpdated"]))
+		}
+		om2 := s.getEmail(t, ok1, []string{"keywords", "mailboxIds"})
+		if !spikeHasKeyword(om2["keywords"], spikeKWSeen) || !spikeHasKeyword(om2["keywords"], spikeKWKeep) {
+			t.Errorf("keywords 同批没都写上：%s", spikeJSON(om2["keywords"]))
+		}
+
+		// ---- 3. 重建 = 一批里 create 新的 + destroy 旧的 ----
+		oldID := s.createEmail(t, "a11-r", s.draftObj(home, s.subject("a11-rebuild-old"), ""))
+		rebuilt := s.draftObj(home, s.subject("a11-rebuild-new"), "")
+		rebuilt["keywords"] = map[string]any{spikeKWSeen: false}
+		rm := s.emailSet(t, map[string]any{"create": map[string]any{"neu": rebuilt}, "destroy": []any{oldID}})
+		newID := spikeCreatedID(rm, "neu")
+		if newID == "" {
+			t.Fatalf("重建的 create 没拿到新 id：%s", spikeJSON(rm.payload))
+		}
+		s.track(newID)
+		var destroyed []string
+		for _, v := range spikeList(rm.payload["destroyed"]) {
+			destroyed = append(destroyed, spikeStr(v))
+		}
+		if !spikeContains(destroyed, oldID) {
+			t.Errorf("同一批里的 destroy 没把旧草稿删掉（那就变成两封草稿）：destroyed=%s notDestroyed=%s",
+				spikeJSON(rm.payload["destroyed"]), spikeJSON(rm.payload["notDestroyed"]))
+		}
+		// 这里不能走 s.getEmail（读不到就 Fatalf）：销毁后「读不回来」才是想要的结果。
+		gone := s.call1(t, spikeMailUsing, "Email/get", map[string]any{
+			"accountId": s.accountID, "ids": []string{oldID}, "properties": []string{"subject"},
+		}, "a11-gone")
+		if !spikeEmpty(gone.payload["list"]) {
+			t.Errorf("destroy 之后旧草稿还读得回来（destroyed 只是回执，不能当真）：%s", spikeJSON(gone.payload["list"]))
+		}
+		ni := s.getEmail(t, newID, []string{"subject", "size", "textBody"})
+		if spikeStr(ni["subject"]) == "" || spikeInt(ni["size"]) < 500 {
+			t.Errorf("重建出来的这封不像带了正文：%s", spikeJSON(ni))
+		}
+
+		// ---- 4. 回复关系：create 的 inReplyTo/references 会写进 MIME 头，但服务器不据此成链 ----
+		rootID := s.createEmail(t, "a11-root", s.draftObj(home, s.subject("a11-thread-root"), ""))
+		rootFull := s.getEmail(t, rootID, []string{"messageId", "threadId"})
+		msgIDs := spikeList(rootFull["messageId"])
+		mid := ""
+		if len(msgIDs) > 0 {
+			mid = spikeStr(msgIDs[0])
+		}
+		if mid == "" {
+			t.Fatalf("根邮件没有 messageId，没法测引用：%s", spikeJSON(rootFull))
+		}
+		reply := s.draftObj(home, s.subject("a11-thread-reply"), "")
+		reply["inReplyTo"] = []any{mid}
+		reply["references"] = []any{mid}
+		replyID := s.createEmail(t, "a11-reply", reply)
+		rf := s.getEmail(t, replyID, []string{"blobId", "inReplyTo", "references", "threadId"})
+		raw := s.downloadBody(t, spikeStr(rf["blobId"]), "application/octet-stream")
+		if !strings.Contains(raw, "In-Reply-To: <"+mid+">") || !strings.Contains(raw, "References: <"+mid+">") {
+			t.Errorf("create 给的 inReplyTo/references 没写进 MIME 头（收件端的邮件客户端就是靠这两个头成链的）：%s", truncate(raw))
+		}
+		if spikeLen(rf["inReplyTo"]) == 0 || spikeLen(rf["references"]) == 0 {
+			// 客户端建树靠这两个字段（threads.ts 按 references/inReplyTo 串父子）
+			t.Errorf("inReplyTo/references 读不回来（列表的线程分组就没依据了）：%s", spikeJSON(rf))
+		}
+		if spikeStr(rf["threadId"]) == spikeStr(rootFull["threadId"]) {
+			t.Errorf("服务器这次把回复与根邮件放进了同一个 threadId（实测是各给各的）："+
+				"root=%s reply=%s —— 如果这条变红，说明上游开始成链了，"+
+				"前端 threads.ts 里「按引用合并线程组」的那一步可以简化，但要先确认存量数据",
+				spikeStr(rootFull["threadId"]), spikeStr(rf["threadId"]))
+		}
+		t.Logf("实测：JMAP 建出来的回复各自成线程（root.threadId=%s reply.threadId=%s），"+
+			"所以列表的线程分组必须按 references/inReplyTo 自己合并，不能只信 threadId",
+			spikeStr(rootFull["threadId"]), spikeStr(rf["threadId"]))
+	})
+
 	// 4) 剩下的必须由人在目标网络里验的项。A9（正文读写）与 A10（发信链路与级联）已经在
 	//    正常模式、完成 bootstrap、有真实邮箱账号的 0.16.26 上判定过了，不再挂在「未确认」里。
 	for _, item := range []string{
