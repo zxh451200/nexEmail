@@ -58,10 +58,11 @@ export default function ClientSetupPage() {
   const usable = firstUsableAccount(accounts.data)
   const email = usable?.email ?? session.data?.username ?? ''
   const accountName = usable?.displayName ?? ''
-  // 主机名优先用代理给出的邮件服务主机（GET /mail/session 的 imapHost/smtpHost，
-  // 由部署时配置的 NEXADMIN_MAIL_URL 得出）。退到当前站点域名是最后手段：
-  // 那是管理后台的主机，用户照着配第三方客户端必然连错机器。
-  const host = useMemo(() => session.data?.imapHost || (typeof window === 'undefined' ? 'mail.example.com' : window.location.hostname), [session.data])
+  // 主机名只能用代理给出的邮件服务主机（GET /mail/session 的 imapHost/smtpHost，
+  // 由部署时配置的 NEXADMIN_MAIL_URL 得出）。**拿不到就不显示**：
+  // 退到当前站点域名等于把"管理后台的主机"当成邮件服务器，用户照着配必然连错，
+  // 而且是那种"看起来填对了但登不上"的错。宁可不给，也不给错。
+  const host = session.data?.imapHost ?? ''
 
   const endpoints: Endpoint[] = [
     { label: 'IMAP', host, port: '993', security: t('mail.setup.tlsImplicit') },
@@ -92,6 +93,7 @@ export default function ClientSetupPage() {
           <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <span>{t('mail.setup.hostNotice')}</span>
         </div>
+        {host ? (
         <ul className="grid grid-cols-1 gap-3 md:grid-cols-3">
           {endpoints.map((e) => (
             <li
@@ -106,6 +108,11 @@ export default function ClientSetupPage() {
             </li>
           ))}
         </ul>
+        ) : (
+          <p role="alert" className="text-sm text-destructive">
+            {t('mail.setup.hostMissing')}
+          </p>
+        )}
         <div className="flex flex-col gap-1">
           <CopyRow label={t('mail.setup.imapHost')} value={`imaps://${host}:993`} />
           <CopyRow label={t('mail.setup.smtpHost')} value={`smtps://${host}:465`} />

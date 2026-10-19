@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { FolderPlus, Pencil, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -44,8 +44,12 @@ export default function MailboxManager({
   // 但把它们删掉会把客户端的默认视图弄坏，所以这里只让管理用户自己建的文件夹。
   const manageable = useMemo(() => mailboxes.filter((mb) => !mb.role), [mailboxes])
 
+  // 状态位挡不住同一 tick 的两次点击（两次都读到 busy=false）；
+  // 用 ref 做真正的互斥，state 只负责禁用按钮的视觉反馈。
+  const busyRef = useRef(false)
   const guard = async (fn: () => Promise<void>) => {
-    if (busy) return
+    if (busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     try {
       await fn()
@@ -54,6 +58,7 @@ export default function MailboxManager({
       const why = e instanceof Error ? e.message : String(e)
       toast.error(t('mail.folders.failed', { reason: t(reasonKey(why), { reason: why }) }))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }

@@ -40,10 +40,14 @@ export default function OooCard({ accountId, className }: OooCardProps) {
   const [saving, setSaving] = useState(false)
   // 用户改过但还没保存：refetch 回来的值不许把他正在输入的草稿盖掉。
   const dirtyRef = useRef(false)
+  // editSeq 记录"用户在这一次保存开始之后又改过没有"：保存是异步的，
+  // 回包里的服务端值是**提交那一刻**的，直接写回会把期间的新输入吃掉。
+  const editSeqRef = useRef(0)
   const qc = useQueryClient()
 
   const setForm = (updater: (prev: Form) => Form) => {
     dirtyRef.current = true
+    editSeqRef.current += 1
     setFormState(updater)
   }
 
@@ -75,6 +79,7 @@ export default function OooCard({ accountId, className }: OooCardProps) {
       toast.error(t('mail.ooo.needText'))
       return
     }
+    const seqAtSave = editSeqRef.current
     setSaving(true)
     try {
       const from = toJmapDateTime(form.fromDate)
@@ -100,15 +105,18 @@ export default function OooCard({ accountId, className }: OooCardProps) {
       setExistingId(next.id)
       // 本地先按刚写进去的值显示，再让 get 回来对齐：两边都省不掉——
       // 只 invalidate 会让状态慢一帧，只改本地则拿不到服务端规范化后的值。
+      // 但如果用户在保存期间又改了，就**不要**用旧回包覆盖新输入（那会让打字丢掉）。
       dirtyRef.current = false
-      setFormState((f) => ({
-        ...f,
-        isEnabled: !!next.isEnabled,
-        fromDate: next.fromDate ?? '',
-        toDate: next.toDate ?? '',
-        subject: next.subject ?? '',
-        textBody: next.textBody ?? '',
-      }))
+      if (editSeqRef.current === seqAtSave) {
+        setFormState((f) => ({
+          ...f,
+          isEnabled: !!next.isEnabled,
+          fromDate: next.fromDate ?? '',
+          toDate: next.toDate ?? '',
+          subject: next.subject ?? '',
+          textBody: next.textBody ?? '',
+        }))
+      }
       void qc.invalidateQueries({ queryKey: ['mail', 'vacation', accountId] })
       toast.success(t('mail.ooo.saved'))
     } catch {

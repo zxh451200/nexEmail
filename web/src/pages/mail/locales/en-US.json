@@ -221,7 +221,8 @@
       "q3": "Sending fails with an authentication error.",
       "a3": "Make sure the password you typed is the mailbox password itself (not your admin-console login), and check that outbound port 25 is not blocked by the network (use 465/587 instead). If the mailbox was disabled or its password rotated, every client has to be reconfigured.",
       "copy": "Copy",
-      "copied": "Copied"
+      "copied": "Copied",
+      "hostMissing": "The deployment has not provided a mail server hostname (NEXADMIN_MAIL_URL) yet — ask your administrator. Do not use the admin site domain; that is a different machine."
     },
     "check": {
       "menu": "Domain health check",
