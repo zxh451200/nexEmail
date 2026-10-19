@@ -148,3 +148,61 @@ test('本目录两份词典的键集合一致（少一边就是另一种语言�
   assert.deepEqual(onlyEn, [], `zh 缺这些键：${onlyEn.join(', ')}`)
   assert.ok(Object.keys(zhOwn).length >= 150, `本目录 zh 只解析出 ${Object.keys(zhOwn).length} 个键`)
 })
+
+/* ---------------- 真解析：把调用点交给 i18next 跑一遍 ---------------- */
+
+/**
+ * 上面三条都是静态比对，仍然可能漏：i18next 的解析顺序（复数后缀、回退语言）不是简单的键查找。
+ * 这条直接把每个带参数的调用交给真的 i18next 解析，要求：
+ *  - 结果不等于 key 本身（框架的「设置 > 安全」就是把裸 key 印上了屏）；
+ *  - 结果里不留 `{{`（占位符没被喂到值）；
+ *  - 每个传入的变量都真的被替换掉（结果里不再出现 `{{变量}}`）。
+ * 传的是假值（count=2，其余='ZZZ'），只看解析是否成立，不看文案好不好。
+ */
+test('带参数的调用交给 i18next 解析，得到的是句子不是 key', async () => {
+  const { default: i18next } = await import('i18next')
+  const deepMerge = (a: Record<string, unknown>, b: Record<string, unknown>): Record<string, unknown> => {
+    const out: Record<string, unknown> = { ...a }
+    for (const [k, v] of Object.entries(b)) {
+      out[k] = v && typeof v === 'object' && !Array.isArray(v)
+        ? deepMerge((out[k] as Record<string, unknown>) ?? {}, v as Record<string, unknown>)
+        : v
+    }
+    return out
+  }
+  const nested = (lang: string): Record<string, unknown> => {
+    let acc: Record<string, unknown> = {}
+    for (const p of [
+      join(webRoot, 'src', 'framework', 'locales', `${lang}.json`),
+      join(webRoot, 'src', 'locales', `${lang}.json`),
+      join(here, 'locales', `${lang}.json`),
+    ]) {
+      if (existsSync(p)) acc = deepMerge(acc, JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>)
+    }
+    return acc
+  }
+
+  const withArgs = calls.filter((c) => c.args.length > 0)
+  assert.ok(withArgs.length >= 15, `只扫到 ${withArgs.length} 处带参数调用，这条等于没跑`)
+
+  const bad: string[] = []
+  for (const lang of ['zh-CN', 'en-US'] as const) {
+    const inst = i18next.createInstance()
+    await new Promise<void>((resolve) => {
+      inst.init({ lng: lang, fallbackLng: lang, resources: { [lang]: { translation: nested(lang) } } }, () => resolve())
+    })
+    for (const c of withArgs) {
+      const opts: Record<string, unknown> = {}
+      for (const name of c.args) opts[name] = name === 'count' ? 2 : 'ZZZ'
+      // t() 的返回类型随重载变化（字符串 / 详细结果 / 对象），这里统一收成字符串再判
+      const raw = inst.t(c.key, opts)
+      const got = typeof raw === 'string' ? raw : JSON.stringify(raw)
+      if (got === c.key) bad.push(`${lang}: ${c.key} 解析出来就是 key 本身（屏上会是裸 key）`)
+      else if (got.includes('{{')) bad.push(`${lang}: ${c.key} 还有没替换掉的占位符：${got}`)
+      else for (const name of c.args) {
+        if (got.includes(`{{${name}}}`)) bad.push(`${lang}: ${c.key} 的 {{${name}}} 没被喂到值`)
+      }
+    }
+  }
+  assert.deepEqual(bad, [], bad.join('\n'))
+})
