@@ -29,6 +29,16 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 
 `NEXADMIN_MAIL_URL` 缺、或（`ADMIN_KEY` 与 `ADMIN_USER`+`ADMIN_PASSWORD`）两组管理凭据都没配时，邮箱能力整体报未配置。三种管理凭据都只出现在管理面请求头里：不返回给前端、不进日志（`internal/mail/stalwart` 的日志只记方法名与状态码）。
 
+**管理员凭据必须来自「完成过 web 安装」的实例（2026-10-19 实测，别再试第三条路）**：只用 recovery mode 播种出来的 Stalwart，在正常模式下**没有任何管理员主体**，开通流程一定失败——
+
+- recovery 管理员（`STALWART_RECOVERY_ADMIN` 那个身份）只存在于 recovery mode：同一把凭据在正常模式连 `GET /jmap/session` 都是 401。
+- 普通账号的 `roles` 字段，**create 与 update 都会被规范化成 `{"@type":"User"}`**：写 `{administrator:true}`、`{"@type":"Administrator"}`、`{"e":true}`（`e` = `x:Role` 里的 System Administrator，453 项权限）全都丢掉，而且 update 时照样回 `updated`（成功的假象）。
+- `x:Role/set` 的 `roleIds:{"<主体id>":true}` **写得进去也读得回来**，但成员照样 `forbidden`——角色成员不是管理面的授权入口。
+- `x:Principal/*`、`x:Group/*` 是 `unknownMethod`；`x:ApiKey` create 一律 notFound；`stalwart.exe` 只有 `-c/-e/-i/-o`，没有建管理员的命令行。
+
+对部署方就是一句话：**先在那台 Stalwart 上完成一次正常的 web 安装（bootstrap），用安装时创建的管理员邮箱填 `NEXADMIN_MAIL_ADMIN_USER/PASSWORD`**；把 recovery mode 播种的实例当生产实例用，等于交付一个开不出邮箱的系统。本机就只有这种实例，所以「后端管理面 → 上游」与「浏览器 → 代理 → 上游」整条链路仍未跑过真机；数据面那半的载荷已由 `web/src/pages/mail/stalwart-shapes.test.ts` 直接打真实例验过。
+顺带记两条这次**验到**的行为：上游 401 会被代理成 503，消息里只有方法名与原因、不含凭据；给没开通的账号发口令是 409（不是静默成功）。
+
 ## 上游实测事实（本地 Stalwart 0.16.26 社区版，2026-10-17，Windows 单机 + RocksDB）
 
 逐条 create/get/update 回读得到，代码里 `internal/mail/stalwart/admin.go` 结尾有同一份记录。改集成层时以这张表为准，不要按 Stalwart 文档的「应该有」写。
