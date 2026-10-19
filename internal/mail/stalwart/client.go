@@ -204,13 +204,14 @@ func (c *Client) Call(ctx context.Context, methodCalls any) (body []byte, status
 	}
 
 	ae := parseProblem(resp.StatusCode, raw)
-	// 注意：detail 是上游原文，可能含本轮凭据（见 Error 的注释）。这里只截断、不打码，
-	// 因为本包拿不到「哪段子串是凭据」——打码归业务层的唯一出口，这条日志是已知残余面。
+	// **不要把 detail 写进日志**：detail 是上游原文，可能回显本轮提交的口令
+	// （改密/建号请求里的 credentials 就是它）。本包拿不到"哪段子串是凭据"，
+	// 打码只发生在业务层的唯一出口（gateway.upstreamErr / safeText）。
+	// 日志里只留状态码、方法名与问题标题——这三样足够定位，且不含请求内容。
 	c.log.Warn("stalwart: 调用失败",
 		zap.Int("status", resp.StatusCode),
 		zap.String("object", ae.Method),
-		zap.String("title", ae.Title),
-		zap.String("detail", clip(ae.Detail)))
+		zap.String("title", ae.Title))
 	return raw, resp.StatusCode, ae
 }
 

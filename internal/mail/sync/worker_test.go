@@ -22,10 +22,10 @@ func TestNextStateTable(t *testing.T) {
 		wantDetail  string
 	}{
 		{"成功", nil, 1, 5, StatusSuccess, "补偿成功"},
-		{"无补偿动作结案", ErrNoRetry, 1, 5, StatusSuccess, "无自动补偿动作，已结案"},
+		{"无补偿动作结案", ErrNoRetry, 1, 5, StatusAbandoned, "无自动补偿动作，已结案"},
 		{"失败但有额度", errors.New("上游 503"), 2, 5, StatusFailed, "上游 503"},
 		{"失败且到上限", errors.New("一直失败"), 5, 5, StatusFailed, "已达最大重试次数：一直失败"},
-		{"包装过的 ErrNoRetry", errors.Join(ErrNoRetry, errors.New("别的")), 3, 5, StatusSuccess, "无自动补偿动作，已结案"},
+		{"包装过的 ErrNoRetry", errors.Join(ErrNoRetry, errors.New("别的")), 3, 5, StatusAbandoned, "无自动补偿动作，已结案"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

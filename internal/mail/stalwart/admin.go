@@ -505,6 +505,15 @@ func checkUpdated(value map[string]any, id string) error {
 		}
 		return &Error{Method: "x:set", Title: key, Detail: clip(fmt.Sprintf("id=%s: %s", id, msg))}
 	}
+	// 「方法 ok」不等于「对象改了」：上游可能整批静默忽略（本项目在数据面实测到过同款形态）。
+	// 唯一能算成功的证据是 updated 里有这个 id（值是 null 也算，判键不判真值）。
+	upd, ok := value["updated"].(map[string]any)
+	if !ok {
+		return &Error{Method: "x:set", Title: "missing-updated-entry", Detail: clip("id=" + id)}
+	}
+	if _, present := upd[id]; !present {
+		return &Error{Method: "x:set", Title: "missing-updated-entry", Detail: clip("id=" + id)}
+	}
 	return nil
 }
 

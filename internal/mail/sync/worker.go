@@ -35,6 +35,10 @@ const (
 	StatusFailed  = "failed"
 	StatusRunning = "running"
 	StatusSuccess = "success"
+	// StatusAbandoned 是"不会自动补偿、但也没有成功"的终态。
+	// 以前 ErrNoRetry 被记成 StatusSuccess（详情写"无自动补偿动作，已结案"），
+	// 结果是一笔**失败**的改密在台账里显示成成功——失败被写成了成功，是最不能接受的一类记账。
+	StatusAbandoned = "abandoned"
 )
 
 // Task 是一条待补偿的日志行（只带定位信息，不带凭据）。
@@ -243,7 +247,9 @@ func (w *Worker) recoverStale(ctx context.Context) {
 func nextState(err error, attempts, maxAttempts int) (status, detail string) {
 	switch {
 	case errors.Is(err, ErrNoRetry):
-		return StatusSuccess, "无自动补偿动作，已结案"
+		// 终态但不是成功：这类失败（例如改密失败）没有自动补救动作，只能人工重来。
+		// 记成 abandoned，调度器只捞 failed，所以它不会再被重试，也不会冒充成功。
+		return StatusAbandoned, "无自动补偿动作，已结案"
 	case err == nil:
 		return StatusSuccess, "补偿成功"
 	case attempts >= maxAttempts:

@@ -770,3 +770,31 @@ func TestCreatedIDIgnoresErrorEntries(t *testing.T) {
 		t.Fatalf("错误串泄漏口令: %v", err)
 	}
 }
+
+// TestPatchRequiresUpdatedEvidence：方法 ok 但没有 updated[id] 必须算失败。
+// 上游可能"回 ok 却整批静默忽略"（数据面实测到过同款形态），只看有没有报错就会把
+// 一次根本没发生的改动记成成功——这里有负证据要求：updated 里必须有这个 id（值 null 也算）。
+func TestPatchRequiresUpdatedEvidence(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"响应里根本没有 updated", `{"methodResponses":[["x:Account/set",{"accountId":"acct-5"},"c"]]}`},
+		{"updated 里没有这个 id", `{"methodResponses":[["x:Account/set",{"updated":{"someone-else":null}},"c"]]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newTestClient(t, okJSON(tc.body))
+			err := c.SetCredential(context.Background(), testDomainID, testAccountID, testSecret)
+			if err == nil {
+				t.Fatal("缺少 updated 证据时不能返回成功")
+			}
+			if !strings.Contains(err.Error(), "missing-updated-entry") {
+				t.Fatalf("错误里应带 missing-updated-entry，实际 %v", err)
+			}
+			if strings.Contains(err.Error(), testSecret) {
+				t.Fatal("错误文本里出现了口令")
+			}
+		})
+	}
+}
