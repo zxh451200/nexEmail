@@ -461,6 +461,9 @@ export type {
 export interface MaildomainBrief {
   id: string
   domain: string
+  /** 上次体检时间与落库结果（GET /maildomains 回的是完整 View，之前这里只声明了两个字段） */
+  checkedAt?: string | null
+  checkResult?: string
 }
 
 export function useMaildomainOptions(enabled = true) {

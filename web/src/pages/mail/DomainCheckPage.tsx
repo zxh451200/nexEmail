@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Gauge, Loader2, SearchX, ShieldCheck, XCircle } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, FileClock, Gauge, Loader2, SearchX, ShieldCheck, XCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Can } from '@/framework/auth/Can'
@@ -13,10 +13,12 @@ import {
   checkItemPassed,
   checkItemRecords,
   checkMaildomain,
+  formatReceivedAt,
   useMaildomainOptions,
   type DomainCheckItem,
   type DomainCheckResponse,
 } from './api';
+import { parseStoredCheckResult } from '../maildomain/api'
 
 const KIND_LABEL: Record<string, string> = {
   mx: 'MX',
@@ -101,7 +103,7 @@ function ItemRow({ item }: { item: DomainCheckItem }) {
  * items[{kind,host,expect,found,records,hint}] → 通过 / 缺失清单；手机单列。
  */
 export default function DomainCheckPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const domains = useMaildomainOptions()
   const [domainId, setDomainId] = useState<string>('')
   const [result, setResult] = useState<DomainCheckResponse | null>(null)
@@ -113,6 +115,11 @@ export default function DomainCheckPage() {
   useEffect(() => {
     if (!domainId && (domains.data?.list?.length ?? 0) === 1) setDomainId(domains.data!.list[0].id)
   }, [domains.data, domainId])
+
+  // 选中域的"上次结果"：后端把 []dnscheck.Item 原样存在 check_result 里，
+  // 读取侧是 checkResult.ts 的 parseStoredCheckResult（解析不了就返回 null，绝不猜）。
+  const selected = options.find((o) => o.id === domainId)
+  const stored = useMemo(() => parseStoredCheckResult(selected?.checkResult ?? ''), [selected])
 
   const run = async () => {
     if (!domainId) {
@@ -131,7 +138,8 @@ export default function DomainCheckPage() {
     }
   }
 
-  const items = useMemo(() => result?.items ?? [], [result])
+  // 刚跑完的用刚跑的；没跑过就显示落库的上次结果（两者的项形状相同，都是 dnscheck.Item）
+  const items = useMemo(() => result?.items ?? stored ?? [], [result, stored])
   const passedCount = items.filter(checkItemPassed).length
   const missingCount = items.length - passedCount
   const passRate = items.length > 0 ? Math.round((passedCount / items.length) * 100) : 0
@@ -226,6 +234,17 @@ export default function DomainCheckPage() {
         <div className="flex items-center gap-2 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
           <XCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
           {t('mail.check.failed')}
+        </div>
+      ) : null}
+
+      {items.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <FileClock className="h-4 w-4" aria-hidden="true" />
+          {result
+            ? t('mail.check.justNow')
+            : selected?.checkedAt
+              ? t('mail.check.storedNotice', { time: formatReceivedAt(selected.checkedAt, i18n.language) })
+              : t('mail.check.storedNoTime')}
         </div>
       ) : null}
 

@@ -245,7 +245,10 @@
       "emptyHint": "选择一个域名并点「开始体检」。",
       "noDomains": "还没有可用的邮箱域名，请先到「邮箱域名」新增。",
       "selectHint": "点一行选中域名，再开始体检。",
-      "selected": "已选中，可以直接体检。"
+      "selected": "已选中，可以直接体检。",
+      "justNow": "以下是刚刚这次体检的结果",
+      "storedNotice": "以下是上次落库的体检结果（{{time}}）",
+      "storedNoTime": "以下是上次落库的体检结果"
     },
     "selfcheck": {
       "title": "邮件渲染安全自检",

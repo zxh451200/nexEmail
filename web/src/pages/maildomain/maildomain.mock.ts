@@ -41,7 +41,12 @@ let items: Maildomain[] = [
     // 人工填写优先的那一份（service.go resolveSelector）；留空时后端会从上游 dnsZoneFile 解析在用的 selector
     dkimSelector: 'v1-rsa-20261017',
     checkedAt: '2025-03-01T10:00:00.000Z',
-    checkResult: '',
+    // 落库形状必须是**裸数组**（dnscheck.Item 六键），解析侧只认这个：
+    // 另一个域故意留占位串 "Check Result 2"，用来验证"解析不了就显示没有结果"。
+    checkResult: JSON.stringify([
+      { kind: 'MX', host: 'acme.example', expect: '至少一条 MX 记录', found: true, records: ['10 mail.acme.example'], hint: '' },
+      { kind: 'SPF', host: 'acme.example', expect: '一条 TXT：v=spf1 …', found: false, records: null, hint: '没有 SPF 记录' },
+    ]),
     remark: '主收发域，DKIM 由 Stalwart 生成',
     createdAt: T,
     updatedAt: T,

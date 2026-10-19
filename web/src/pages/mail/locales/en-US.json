@@ -245,7 +245,10 @@
       "emptyHint": "Choose a domain and press \"Run check\".",
       "noDomains": "No mail domain available yet. Add one under \"Mail domains\" first.",
       "selectHint": "Tap a domain to select it, then run the check.",
-      "selected": "Selected. You can run the check now."
+      "selected": "Selected. You can run the check now.",
+      "justNow": "Results from the check you just ran",
+      "storedNotice": "Last saved check result ({{time}})",
+      "storedNoTime": "Last saved check result"
     },
     "selfcheck": {
       "title": "Mail rendering security self-check",
