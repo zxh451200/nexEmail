@@ -9,6 +9,7 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"fmt"
 	"nexemail/core/response"
 	"nexemail/core/secret"
 	"nexemail/core/tenant"
@@ -156,13 +157,23 @@ func (s *Service) doProvision(ctx context.Context, accountID idgen.ID, outSecret
 		// Transaction 的 tx 不继承 WithContext 的 ctx：这里显式带上，
 		// 否则租户条件与 BeforeCreate 的租户填充都会失去上下文（框架的 tenant 插件按 ctx 生效）。
 		tx = tx.WithContext(ctx)
-		return tx.Model(&Mailaccount{}).Where("id = ?", int64(m.ID)).Updates(map[string]any{
+		res := tx.Model(&Mailaccount{}).Where("id = ?", int64(m.ID)).Updates(map[string]any{
 			"stalwart_domain_id":    domainID,
 			"stalwart_account_id":   stAccountID,
 			"stalwart_principal_id": stAccountID,
 			"cred_cipher":           cipherText,
 			"last_sync_at":          now,
-		}).Error
+		})
+		if res.Error != nil {
+			return res.Error
+		}
+		// 上游已经建号成功，这里却没落上库，是这条链上最贵的一种半成功：
+		// 台账里没有凭据，webmail 会恒 401，而接口却回了 provisioned:true。
+		// RowsAffected=0 说明行被并发删了或不在本租户范围——必须报错，不能当成功。
+		if res.RowsAffected != 1 {
+			return fmt.Errorf("mailaccount: 开通落库未命中行（id=%d, rows=%d）", int64(m.ID), res.RowsAffected)
+		}
+		return nil
 	})
 	if err != nil {
 		return response.Internal().Wrap(err)
