@@ -20,7 +20,6 @@ import { createdIdOf, setBlobTemplates, setWriteFailed, vacationSetOutcome } fro
 import type {
   CallResult,
   Email,
-  EmailAddress,
   EmailFilter,
   Id,
   JmapRequest,
@@ -32,6 +31,7 @@ import type {
   Thread,
   VacationResponse,
 } from './api'
+import { buildDraftCreate, draftUpdatePatch, type DraftPayload } from './draft'
 
 /* ------------------------------------------------------------------ */
 /* capability 映射（与 jmap-jam 内置一致）                              */
@@ -381,65 +381,9 @@ export async function destroyEmails(accountId: Id, ids: Id[]): Promise<SetRespon
 
 /* ---------------------------------- 草稿 / 发送 ---------------------------------- */
 
-export interface DraftPayload {
-  subject: string
-  from: EmailAddress[]
-  to: EmailAddress[]
-  cc?: EmailAddress[]
-  bcc?: EmailAddress[]
-  /** partId → 正文；HTML 与纯文本各一个 partId */
-  htmlBodyPartId: string
-  textBodyPartId: string
-  bodyValues: Record<string, { partId: string; value: string }>
-  mailboxIds: Record<Id, boolean>
-  keywords?: Record<string, boolean>
-  /** 附件：bodyStructure 的 subParts + 已上传的 blobId */
-  attachments?: Array<{ blobId: Id; size: number; type: string; name?: string | null }>
-  inReplyTo?: string[]
-  references?: string[]
-  threadId?: Id | null
-}
-
-/**
- * 组装 Email/set.create 的对象。
- * MIME 由服务端拼：这里只给 bodyStructure（multipart/alternative + 可选 mixed）与 bodyValues。
- */
-export function buildDraftCreate(p: DraftPayload): Record<string, unknown> {
-  const bodyStructure: Record<string, unknown> = {
-    type: p.attachments?.length ? 'multipart/mixed' : 'multipart/alternative',
-    parts: p.attachments?.length
-      ? [
-          { type: 'multipart/alternative', parts: partList(p) },
-          ...p.attachments.map((a) => ({ type: a.type, blobId: a.blobId, size: a.size, name: a.name ?? null })),
-        ]
-      : partList(p),
-  }
-  return {
-    mailboxIds: p.mailboxIds,
-    keywords: p.keywords ?? { '\\Seen': false },
-    subject: p.subject || '',
-    from: p.from,
-    to: p.to,
-    ...(p.cc?.length ? { cc: p.cc } : {}),
-    ...(p.bcc?.length ? { bcc: p.bcc } : {}),
-    sentAt: new Date().toISOString(),
-    bodyStructure,
-    bodyValues: p.bodyValues,
-    ...(p.inReplyTo?.length ? { inReplyTo: p.inReplyTo } : {}),
-    ...(p.references?.length ? { references: p.references } : {}),
-  }
-}
-
-function partList(p: DraftPayload): Array<Record<string, unknown>> {
-  return [
-    { partId: p.textBodyPartId, type: 'text/plain', blobId: p.textBodyPartId, size: byteLength(p.bodyValues[p.textBodyPartId]?.value ?? '') },
-    { partId: p.htmlBodyPartId, type: 'text/html', blobId: p.htmlBodyPartId, size: byteLength(p.bodyValues[p.htmlBodyPartId]?.value ?? '') },
-  ]
-}
-
-function byteLength(s: string): number {
-  return new TextEncoder().encode(s).length
-}
+/* 草稿载荷组装在 ./draft.ts（纯模块，能被 node --test 跑到）。
+   这里 re-export 是为了让既有的 `from './jmap'` 调用点不用一起改。 */
+export { buildDraftCreate, draftUpdatePatch, type DraftPayload } from './draft'
 
 /**
  * 保存草稿（create 或 update），返回创建 id → 真实 emailId 的映射。
@@ -452,17 +396,9 @@ export async function saveDraft(
 ): Promise<{ res: SetResponseLike; emailId: Id | null }> {
   const body: Record<string, unknown> = {}
   if (draft.createId) body.create = { [draft.createId]: buildDraftCreate(draft.payload) }
-  if (draft.updateId) {
-    // 更新草稿时**不发 keywords**。实测 Stalwart 对 keywords 是整体替换，而 create 用的底表是
-    // `{'\Seen':false}`：回复/转发草稿带着 `\Answered`（或 `\Forwarded`）建出来之后，
-    // 第一次自动保存就会把它抹掉——用户以为「这封我回过了」的标记没了，而且没有任何报错。
-    // （另外实测确认：把邮件放进 Drafts 邮箱**不会**让服务器自己加上 `$draft`，
-    //  所以草稿归属只靠 mailboxIds，这里省略 keywords 不会动到它。）
-    // JMAP 的 update 是**按属性**生效的，省略这个属性才等于「不动它的关键字」。
-    const patch = buildDraftCreate(draft.payload)
-    delete patch.keywords
-    body.update = { [draft.updateId]: patch }
-  }
+  // update 走 draftUpdatePatch：**不带 keywords**（实测 keywords 是整体替换，
+  // 带上 create 那张底表会把草稿自己的 \Answered / \Forwarded 抹掉）。理由与用例在 ./draft.ts。
+  if (draft.updateId) body.update = { [draft.updateId]: draftUpdatePatch(draft.payload) }
   if (ifInState) body.ifInState = ifInState
   const res = await callOne<SetResponseLike>(accountId, 'Email/set', body)
   // 方法 ok 不代表草稿写进去了：失败在 notCreated/notUpdated 里。
