@@ -14,6 +14,47 @@ const T2 = '2025-03-01T09:00:00.000Z'
 const T3 = '2025-03-01T10:00:00.000Z'
 const T4 = '2025-03-01T11:00:00.000Z'
 
+test('服务器给每封各自 threadId 时，仍按引用并成一个线程（实测 Stalwart 就是这样）', () => {
+  // 真机形状：inReplyTo/references 读得回来、也写进了 MIME 头，但 threadId 各给各的。
+  // 只按 threadId 分桶的话这三封会变成三个线程，回复永远挂不到父邮件下面。
+  const emails: ThreadEmailInput[] = [
+    { id: 'r', threadId: 'th-root', messageId: ['<a@x.com>'], receivedAt: T1, subject: '排期' },
+    { id: 'p', threadId: 'th-p', messageId: ['<b@x.com>'], inReplyTo: ['<a@x.com>'], references: ['<a@x.com>'], receivedAt: T2 },
+    { id: 'q', threadId: 'th-q', messageId: ['<c@x.com>'], inReplyTo: ['<b@x.com>'], references: ['<a@x.com>', '<b@x.com>'], receivedAt: T3 },
+  ]
+  const trees = buildThreadTrees(emails)
+  assert.equal(trees.length, 1, `三封本是一家却被 threadId 拆成 ${trees.length} 组`)
+  assert.equal(trees[0].emailIds.length, 3)
+  assert.deepEqual(trees[0].roots, ['r'], '根必须是最早那封，不是各自成根')
+  assert.equal(trees[0].nodes['q'].depth, 2)
+})
+
+test('互不引用的邮件不许被合并：分组数就是线程数', () => {
+  const emails: ThreadEmailInput[] = [
+    { id: 'a', threadId: 'th1', messageId: ['<a@x.com>'], receivedAt: T1 },
+    { id: 'b', threadId: 'th2', messageId: ['<b@x.com>'], receivedAt: T2 },
+    { id: 'c', threadId: 'th3', messageId: ['<c@x.com>'], inReplyTo: ['<zz@elsewhere.com>'], receivedAt: T3 },
+  ]
+  const trees = buildThreadTrees(emails)
+  assert.equal(trees.length, 3, `引用指向本批之外的邮件不该把三家并成一家：${trees.length}`)
+})
+
+test('跨桶的环形引用：并成一组、不死循环、不丢邮件', () => {
+  const trees = buildThreadTrees([
+    { id: 'x', threadId: 'thX', messageId: ['<x@x.com>'], references: ['<y@x.com>'], receivedAt: T1 },
+    { id: 'y', threadId: 'thY', messageId: ['<y@x.com>'], references: ['<x@x.com>'], receivedAt: T2 },
+  ])
+  assert.equal(trees.length, 1, '互相引用的两封必须并成一个线程')
+  assert.deepEqual(trees[0].emailIds, ['x', 'y'], '一封都不许丢')
+  assert.deepEqual(trees[0].roots, ['x'], '断环后只能有一个根')
+  assert.equal(trees[0].nodes['y'].parentId, 'x')
+  assert.equal(trees[0].newestId, 'y', '展开的必须是最新那封，其余折叠')
+  assert.deepEqual(trees[0].collapsedIds, ['x'])
+  // cycles 是空的：父候选按 references 顺序取第一个能用的，回头边是「被忽略」而不是「判成环」，
+  // 只有两封互相都被选中才会进 cycles。这里按实测形状钉住，别把它当成断环证据。
+  assert.deepEqual(trees[0].cycles, [])
+})
+
 test('同线程多封：按 references 串成链，最新一封展开、其余折叠计数', () => {
   const emails: ThreadEmailInput[] = [
     { id: 'e1', threadId: 'th1', messageId: ['<a@x.com>'], receivedAt: T1, subject: '项目排期' },

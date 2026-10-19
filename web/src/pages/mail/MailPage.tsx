@@ -885,13 +885,38 @@ export default function MailPage() {
     </div>
   )
 
+  // 撰写框与 OOO 抽屉必须挂在每一条渲染路径上：手机分支原来在「打开一封信」时提前 return
+  // 只渲染 readerNode，结果阅读区里点「回复/转发」把 seed 写进去了、对话框却没挂载，
+  // 用户看到的是「按了没反应」，必须退回列表才出得来。
+  const composerNode = (
+    <Composer
+      open={composerOpen}
+      onOpenChange={setComposerOpen}
+      accountId={accountId}
+      identityId={identityId}
+      identities={identities}
+      onIdentityChange={setPickedIdentityId}
+      maxAttachmentBytes={session.data?.maxAttachmentBytes}
+      draftsMailboxId={draftsMailbox?.id ?? null}
+      sentMailboxId={sentMailbox?.id ?? null}
+      fromAddress={{ email: chosenIdentity?.email ?? account?.email ?? session.data?.username ?? '', name: chosenIdentity?.name }}
+      seed={composerSeed}
+      onSettled={() => void refresh()}
+    />
+  )
+  const oooNode = <ResponsiveOoo open={oooOpen} onOpenChange={setOooOpen} accountId={accountId} />
+
   if (isMobile) {
     // 手机：卡片列表 + 全屏阅读
     if (openEmailId) {
       return (
-        <div className="fixed inset-0 z-40 flex flex-col bg-background animate-in fade-in slide-in-from-bottom-4 duration-200 motion-reduce:animate-none">
-          {readerNode}
-        </div>
+        <>
+          <div className="fixed inset-0 z-40 flex flex-col bg-background animate-in fade-in slide-in-from-bottom-4 duration-200 motion-reduce:animate-none">
+            {readerNode}
+          </div>
+          {composerNode}
+          {oooNode}
+        </>
       )
     }
     return (
@@ -905,21 +930,8 @@ export default function MailPage() {
           <MailboxRail mailboxes={mailboxes} activeId={mailboxId} loading={mailboxesQ.isLoading} onSelect={(id) => { setMailboxId(id); setPage(1); setSelected([]) }} />
         </details>
         {listNode}
-        <Composer
-          open={composerOpen}
-          onOpenChange={setComposerOpen}
-          accountId={accountId}
-          identityId={identityId}
-          identities={identities}
-          onIdentityChange={setPickedIdentityId}
-          maxAttachmentBytes={session.data?.maxAttachmentBytes}
-          draftsMailboxId={draftsMailbox?.id ?? null}
-          sentMailboxId={sentMailbox?.id ?? null}
-          fromAddress={{ email: chosenIdentity?.email ?? account?.email ?? session.data?.username ?? '', name: chosenIdentity?.name }}
-          seed={composerSeed}
-          onSettled={() => void refresh()}
-        />
-        <ResponsiveOoo open={oooOpen} onOpenChange={setOooOpen} accountId={accountId} />
+        {composerNode}
+        {oooNode}
       </PageContainer>
     )
   }
@@ -949,21 +961,8 @@ export default function MailPage() {
           {readerNode}
         </section>
       </div>
-      <Composer
-        open={composerOpen}
-        onOpenChange={setComposerOpen}
-        accountId={accountId}
-        identityId={identityId}
-        identities={identities}
-        onIdentityChange={setPickedIdentityId}
-        maxAttachmentBytes={session.data?.maxAttachmentBytes}
-        draftsMailboxId={draftsMailbox?.id ?? null}
-        sentMailboxId={sentMailbox?.id ?? null}
-        fromAddress={{ email: chosenIdentity?.email ?? account?.email ?? session.data?.username ?? '', name: chosenIdentity?.name }}
-        seed={composerSeed}
-        onSettled={() => void refresh()}
-      />
-      <ResponsiveOoo open={oooOpen} onOpenChange={setOooOpen} accountId={accountId} />
+      {composerNode}
+      {oooNode}
     </PageContainer>
   )
 }

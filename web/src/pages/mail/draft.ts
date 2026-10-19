@@ -26,8 +26,11 @@ export interface DraftPayload {
   threadId?: Id | null
 }
 
-/** 这条关键字表是给「新建草稿」用的；更新时不能再发它（见 draftUpdatePatch）。 */
+/** 这条关键字表是给「新建草稿」用的。 */
 const DRAFT_CREATE_KEYWORDS: Record<string, boolean> = { '\\Seen': false }
+
+/** 重建草稿时 create 用的固定别名（值本身不重要，重要的是别再和调用方的 createId 撞） */
+export const REBUILD_ALIAS = 'rebuild'
 
 /**
  * 组装 Email/set.**create** 的对象。
@@ -51,18 +54,26 @@ export function buildDraftCreate(p: DraftPayload): Record<string, unknown> {
 }
 
 /**
- * 组装 Email/set.**update** 的对象：与 create 同形，但**一定不带 keywords**。
+ * 组装「把一份草稿改成现在这个样子」的 `Email/set` 载荷：**建一份新的、销毁旧的那份**。
  *
- * 实测 Stalwart 对 `Email/set.update.keywords` 是整体替换。create 用的底表只有
- * `{'\Seen':false}`，如果 update 照抄它，那么每次自动保存都会把草稿上其它关键字抹掉：
- * 回复/转发草稿建时带的 `\Answered`（或 `\Forwarded`）在第一次自动保存后就没了，
- * 而且全程零报错——用户只知道"我回过的信怎么没标记了"。
- * JMAP 的 update 按属性生效，所以**省略这个属性**才等于「不动它的关键字」。
+ * 为什么不能用 `update`：实测（正常模式 Stalwart 0.16.26）`Email/set.update` **只接受
+ * `keywords` 与 `mailboxIds` 两个属性**，其余一律
+ * `notUpdated:{id:{type:"invalidProperties",description:"Invalid property or value.",properties:["<属性名>"]}}`
+ * ——`subject`、`sentAt`、`to/cc/bcc/from/replyTo`、`bodyStructure`、`bodyValues`、
+ * `inReplyTo/references`、`messageId`、`headers` 全部被拒，而且**一个坏属性会让整条更新不落**
+ * （发了 subject 那一次，`updated` 里根本没有这个 id）。
+ * 也就是说「编辑草稿」在这条服务器上不存在，只能重建。
+ * 一批里 `create` + `destroy` 实测同时记账成功（`created:[neu]` + `destroyed:[旧 id]`，
+ * 旧的那封 `Email/get` 读不回来了）。
+ *
+ * keywords 走 create 的完整表（拿打开草稿时那份），所以旧草稿上用户在别处改的关键字
+ * 有极小概率被带回旧值——这是重建的代价，比「内容根本存不下」小一个量级。
  */
-export function draftUpdatePatch(p: DraftPayload): Record<string, unknown> {
-  const patch = buildDraftCreate(p)
-  delete patch.keywords
-  return patch
+export function draftRebuildSet(oldEmailId: string, p: DraftPayload): Record<string, unknown> {
+  return {
+    create: { [REBUILD_ALIAS]: buildDraftCreate(p) },
+    destroy: [oldEmailId],
+  }
 }
 
 function bodyStructureOf(p: DraftPayload): Record<string, unknown> {

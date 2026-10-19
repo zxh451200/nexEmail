@@ -1,13 +1,14 @@
 /**
  * draft.ts 的自检。运行：cd web && node --test src/pages/mail/
  *
- * 存在的首要理由只有一个：「Email/set.update 到底发不发 keywords」这条会**静默洗掉用户数据**，
- * 而它原先住在 jmap.ts 里——那个文件带着 `@/framework/request/http` 的依赖链，node 跑不动，
- * 于是修完就只能靠人肉读代码背书（上一轮就是这么交出来的）。抽成纯模块后这条有了闸。
+ * 存在的首要理由：这台服务器**改不动草稿内容**（实测 `Email/set.update` 只接受 keywords 与
+ * mailboxIds），所以「保存草稿」必须是 create+destroy 重建；这个形状一旦退回 `update:`，
+ * 每次自动保存都会被整条拒绝，而 jmap.ts 带着框架依赖链 node 跑不动，只能靠这个纯模块把关。
+ * 正文部件的字段名（subParts 而不是 parts）同样在这里钉住——写错的那几天是静默丢正文。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildDraftCreate, draftUpdatePatch, type DraftPayload } from './draft.ts'
+import { buildDraftCreate, draftRebuildSet, REBUILD_ALIAS, type DraftPayload } from './draft.ts'
 
 function payload(over: Partial<DraftPayload> = {}): DraftPayload {
   return {
@@ -25,31 +26,27 @@ function payload(over: Partial<DraftPayload> = {}): DraftPayload {
   }
 }
 
-test('create 带 keywords，update 一定不带（带了就会把草稿其余关键字整体替换掉）', () => {
-  const create = buildDraftCreate(payload({ keywords: { '\\Answered': true } }))
-  assert.deepEqual(create.keywords, { '\\Answered': true })
-
-  const update = draftUpdatePatch(payload({ keywords: { '\\Answered': true } }))
-  assert.ok(!('keywords' in update), `update 里出现了 keywords，实测那是整体替换，会把标星/已回复抹掉：${JSON.stringify(update)}`)
-
-  // 底表（create 缺省那张）也必须被 update 排除掉，不能"只是没传"
-  const bareUpdate = draftUpdatePatch(payload())
-  assert.ok(!('keywords' in bareUpdate))
-
-  // 靶子：如果实现退化成 draftUpdatePatch === buildDraftCreate，上面三条会同时红。
-  assert.notEqual(update, create)
+test('改草稿是重建：一批里 create 新的 + destroy 旧的，绝不发 update', () => {
+  const set = draftRebuildSet('old-draft-id', payload({ keywords: { '\\Answered': true } }))
+  assert.ok(!('update' in set), `实测内容属性一律改不动，还发 update 就是每次都失败：${JSON.stringify(Object.keys(set))}`)
+  const created = (set.create as Record<string, Record<string, unknown>>)[REBUILD_ALIAS]
+  assert.ok(created, `create 里必须有 ${REBUILD_ALIAS} 这个别名`)
+  assert.deepEqual(set.destroy, ['old-draft-id'], '旧的那封必须在同一批里销毁')
+  assert.deepEqual(created.keywords, { '\\Answered': true }, '重建必须带上关键字表，否则回复草稿的 \Answered 会丢')
 })
 
-test('update 除了 keywords 之外与 create 同形（省略一个属性不等于少发一整个草稿）', () => {
+test('重建用的 create 载荷与直接新建一模一样（重建不许悄悄少发正文或收件人）', () => {
   const p = payload({ cc: [{ email: 'cc@x.test' }], inReplyTo: ['<m1@x.test>'], references: ['<m1@x.test>'] })
-  const create = buildDraftCreate(p)
-  const update = draftUpdatePatch(p)
-  assert.deepEqual(Object.keys(update).sort(), Object.keys(create).filter((k) => k !== 'keywords').sort())
-  assert.deepEqual(update.mailboxIds, { drafts: true })
-  assert.equal(update.subject, '排期确认')
-  assert.deepEqual(update.to, [{ email: 'you@x.test' }])
-  assert.deepEqual(update.inReplyTo, ['<m1@x.test>'])
-  assert.ok(update.bodyStructure && update.bodyValues, '正文结构/取值必须照发，否则服务器拼不出 MIME')
+  const direct = buildDraftCreate(p)
+  const viaRebuild = (draftRebuildSet('old', p).create as Record<string, Record<string, unknown>>)[REBUILD_ALIAS]
+  // sentAt 是每次调用现盖的时间戳，两次调用不会逐字节相同——比的是「除时间外完全同形」
+  const { sentAt: t1, ...rest1 } = direct
+  const { sentAt: t2, ...rest2 } = viaRebuild ?? {}
+  assert.deepEqual(rest2, rest1)
+  assert.equal(typeof t1, 'string')
+  assert.equal(typeof t2, 'string')
+  assert.ok(viaRebuild?.bodyStructure && viaRebuild?.bodyValues, '正文结构/取值必须照发，否则服务器拼不出 MIME')
+  assert.deepEqual(viaRebuild.inReplyTo, ['<m1@x.test>'], '回复关系只能靠载荷带上——实测 inReplyTo 也改不动，重建时丢了就永远补不回来')
 })
 
 test('缺省关键字表不能被共享出去（谁改返回值就会污染后面每一封草稿）', () => {

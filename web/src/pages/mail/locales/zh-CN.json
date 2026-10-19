@@ -151,6 +151,7 @@
       "noIdentity": "没有找到发件身份，无法发送",
       "sent": "已交给服务器发送",
       "sentButDraftStays": "信已交给服务器发送，但这封草稿没能挪进已发送，还留在草稿箱里，可以手动删掉。",
+      "draftCopyLeft": "改动存下来了，但改动前那份草稿没能删掉，草稿箱里多出一封，可以手动删掉。",
       "sendFailed": "发送失败，请稍后重试",
       "sendFailedReason": "发送失败：{{reason}}",
       "stateConflict": "草稿在别处被改动过，已按你当前的内容重新保存",

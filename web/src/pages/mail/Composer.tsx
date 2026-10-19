@@ -60,9 +60,10 @@ export function isStateMismatch(e: unknown): boolean {
   )
 }
 
-/** 写草稿的结果：ok=false 一定带可展示的原因；conflicted 表示本次曾丢掉过期 token 重试 */
+/** 写草稿的结果：ok=false 一定带可展示的原因；conflicted 表示本次曾丢掉过期 token 重试；
+ *  leftover=true 表示这次是重建（建新的+删旧的），但旧的那份没删掉 ⇒ 草稿箱里多出一封 */
 type DraftWriteResult =
-  | { ok: true; res: SetResponseLike; emailId: Id | null; conflicted: boolean }
+  | { ok: true; res: SetResponseLike; emailId: Id | null; conflicted: boolean; leftover: boolean }
   | { ok: false; reason: string; conflicted: boolean }
 
 export interface ComposerSeed {
@@ -196,6 +197,8 @@ export function Composer({
   const dirtyRef = useRef(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const seqRef = useRef(0)
+  /** 草稿写入的串行闸：见 writeDraft 的注释 */
+  const writeChain = useRef<Promise<void>>(Promise.resolve())
 
   const quote = useMemo(() => buildQuote(seed.replyTo, (k, o) => t(k, o)), [seed.replyTo, t])
 
@@ -279,25 +282,38 @@ export function Composer({
    * 其它失败原因原样带回，绝不在这层吞掉。
    */
   const writeDraft = useCallback(async (accId: Id, draft: { createId?: string; updateId?: string; payload: DraftPayload }): Promise<DraftWriteResult> => {
-    let conflicted = false
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const token = attempt === 0 ? stateRef.current : null
-      try {
-        const r = await saveDraft(accId, draft, token)
-        stateRef.current = r.res.newState ?? null
-        return { ok: true, res: r.res, emailId: r.emailId, conflicted }
-      } catch (e) {
-        const reason = e instanceof Error ? e.message : 'jmap/save-failed'
-        if (!isStateMismatch(e)) return { ok: false, reason, conflicted }
-        // 过期 token 留着就是永久卡死：下一次保存/发送还会带同一个值
-        stateRef.current = null
-        conflicted = true
-        if (token) continue // 上一轮带了 token 才值得不带 token 再试一次
-        return { ok: false, reason, conflicted }
+    // 串行：实测草稿内容**改不动**（Email/set.update 只接受 keywords/mailboxIds），
+    // 所以每一次保存都是「建一份新的 + 销毁旧的」。两次保存同时在飞时，两者都去销毁
+    // 同一个旧 id：先到的建了 N1，后到的建了 N2 并发现旧 id 已经没了 —— 草稿箱里
+    // 就多出一封没人认领的 N1。排队跑就没这个问题。
+    const prev = writeChain.current
+    let release: () => void = () => {}
+    const mine = new Promise<void>((resolve) => { release = resolve })
+    writeChain.current = mine
+    await prev.catch(() => undefined)
+    try {
+      let conflicted = false
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const token = attempt === 0 ? stateRef.current : null
+        try {
+          const r = await saveDraft(accId, draft, token)
+          stateRef.current = r.res.newState ?? null
+          return { ok: true, res: r.res, emailId: r.emailId, conflicted, leftover: r.leftover }
+        } catch (e) {
+          const reason = e instanceof Error ? e.message : 'jmap/save-failed'
+          if (!isStateMismatch(e)) return { ok: false, reason, conflicted }
+          // 过期 token 留着就是永久卡死：下一次保存/发送还会带同一个值
+          stateRef.current = null
+          conflicted = true
+          if (token) continue // 上一轮带了 token 才值得不带 token 再试一次
+          return { ok: false, reason, conflicted }
+        }
       }
+      // 到不了这里（两轮都会 return）；留个兜底免得把「未知」当成成功
+      return { ok: false, reason: 'jmap/save-failed', conflicted }
+    } finally {
+      release()
     }
-    // 到不了这里（两轮都会 return）；留个兜底免得把「未知」当成成功
-    return { ok: false, reason: 'jmap/save-failed', conflicted }
   }, [])
 
   const doSave = useCallback(
@@ -352,9 +368,18 @@ export function Composer({
           return null
         }
         newId = created.id
+      } else if (r.emailId && r.emailId !== existing) {
+        // 保存走的是「建一份新的 + 销毁旧的」（实测内容改不动，见 draft.ts）。
+        // 不 adopt 新 id，下一次保存就会去销毁一封已经不存在的草稿，
+        // 而把这一版留成没人认领的孤儿草稿。
+        newId = r.emailId
+      }
+      if (newId !== existing) {
         draftIdRef.current = newId
         onDraftChange?.(newId)
       }
+      // 旧的那份没删掉 = 草稿箱里多出一封，这个必须说出来，不能悄悄留着
+      if (r.leftover) toast.info(t('mail.compose.draftCopyLeft'))
       dirtyRef.current = false
       setSaveState('saved')
       return newId
@@ -450,7 +475,12 @@ export function Composer({
           setSaveError(pushed.conflicted ? t('mail.compose.stateConflictFailed') : t(reasonKey(pushed.reason), { reason: pushed.reason }))
           return
         }
-        sent = await sendFromDraft(accountId, { draftEmailId: existing }, identityId, sentMailboxId ?? null)
+        // 保存是重建 ⇒ 现在这封草稿的真实 id 可能已经换了。提交必须用新 id，
+        // 拿旧 id 去提交等于把一封已经不存在的邮件交给服务器。
+        const submitId = pushed.emailId ?? existing
+        draftIdRef.current = submitId
+        if (pushed.leftover) toast.info(t('mail.compose.draftCopyLeft'))
+        sent = await sendFromDraft(accountId, { draftEmailId: submitId }, identityId, sentMailboxId ?? null)
       } else {
         const createId = `send-${Date.now().toString(36)}`
         sent = await sendFromDraft(accountId, { createId, payload }, identityId, sentMailboxId ?? null)

@@ -87,12 +87,62 @@ function primaryMessageId(e: ThreadEmailInput): string | null {
 
 /* ------------------------------ 线程分组 ------------------------------ */
 
-/** 按 threadId 分组；没有 threadId 的邮件自成一线程（不丢数据优先于美观） */
+/**
+ * 线程分组：先按服务器给的 `threadId` 分桶，再**按引用把被拆散的一家人并回来**。
+ *
+ * 为什么第二步不可省：实测（正常模式 Stalwart 0.16.26）通过 JMAP 建出来的回复，
+ * `inReplyTo`/`references` 都读得回来、也真的写进了导出的 MIME 头，**但 `threadId` 是各给各的**
+ * （根在 Drafts/Inbox、回复隔 3 秒重读，都一样不成链；`Email/query` 的 `inThread:<根>` 也只命中根）。
+ * 只按 threadId 分桶的话，列表里每封信自成一线程，回复永远挂不到父邮件下面。
+ * 服务器哪天开始正确成链，这一步就是无害的幂等合并。
+ *
+ * 合并只认「引用指向的 Message-ID 属于本批邮件」，指向批外的父邮件不动（父不在这里，
+ * 本来就无从合并），所以「引用不到父邮件 → 退化为根、不丢邮件」这条要求不受影响。
+ */
 export function groupByThread(emails: ThreadEmailInput[]): ThreadEmailInput[][] {
+  const valid = emails.filter((e) => !!e && typeof e.id === 'string' && !!e.id)
+  const bucketOf = new Map<string, string>()
+  for (const e of valid) {
+    bucketOf.set(e.id, e.threadId && e.threadId.length > 0 ? e.threadId : `single:${e.id}`)
+  }
+
+  // 并查集：键是桶名，父指针指向合并后的代表元
+  const up = new Map<string, string>()
+  const find = (k: string): string => {
+    let cur = up.get(k) ?? k
+    if (cur === k) return k
+    const stack: string[] = []
+    while (true) {
+      stack.push(cur)
+      const next = up.get(cur)
+      if (!next || next === cur) break
+      cur = next
+    }
+    for (const node of stack) up.set(node, cur)
+    return cur
+  }
+  const union = (a: string, b: string): void => {
+    const ra = find(a)
+    const rb = find(b)
+    if (ra !== rb) up.set(rb, ra)
+  }
+
+  const msgToEmail = new Map<string, string>()
+  for (const e of valid) {
+    const mid = primaryMessageId(e)
+    if (mid) msgToEmail.set(mid, e.id)
+  }
+  for (const e of valid) {
+    const refs = [...toArray(e.references), ...toArray(e.inReplyTo)].map(normalizeMessageId).filter(Boolean)
+    for (const ref of refs) {
+      const pid = msgToEmail.get(ref)
+      if (pid && pid !== e.id) union(bucketOf.get(e.id)!, bucketOf.get(pid)!)
+    }
+  }
+
   const map = new Map<string, ThreadEmailInput[]>()
-  for (const e of emails) {
-    if (!e || typeof e.id !== 'string' || !e.id) continue
-    const key = e.threadId && e.threadId.length > 0 ? e.threadId : `single:${e.id}`
+  for (const e of valid) {
+    const key = find(bucketOf.get(e.id)!)
     const list = map.get(key)
     if (list) list.push(e)
     else map.set(key, [e])

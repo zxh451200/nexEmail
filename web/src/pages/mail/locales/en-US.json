@@ -151,6 +151,7 @@
       "noIdentity": "No sending identity found; cannot send",
       "sent": "Submission accepted",
       "sentButDraftStays": "The message was handed to the server, but this draft wasn’t moved to Sent — it’s still in Drafts, delete it if you don’t need it.",
+      "draftCopyLeft": "Your changes were saved, but the copy from before the edit couldn’t be deleted, so there’s an extra draft in Drafts — delete it if you don’t need it.",
       "sendFailed": "Sending failed; try again later",
       "sendFailedReason": "Sending failed: {{reason}}",
       "stateConflict": "The draft was changed elsewhere; your current content has been saved over it",

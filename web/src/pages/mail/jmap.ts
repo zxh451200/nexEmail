@@ -32,7 +32,7 @@ import type {
   Thread,
   VacationResponse,
 } from './api'
-import { buildDraftCreate, draftUpdatePatch, type DraftPayload } from './draft'
+import { buildDraftCreate, draftRebuildSet, REBUILD_ALIAS, type DraftPayload } from './draft'
 
 /* ------------------------------------------------------------------ */
 /* capability 映射（与 jmap-jam 内置一致）                              */
@@ -400,36 +400,36 @@ export async function destroyEmails(accountId: Id, ids: Id[]): Promise<SetRespon
 
 /* 草稿载荷组装在 ./draft.ts（纯模块，能被 node --test 跑到）。
    这里 re-export 是为了让既有的 `from './jmap'` 调用点不用一起改。 */
-export { buildDraftCreate, draftUpdatePatch, type DraftPayload } from './draft'
+export { buildDraftCreate, draftRebuildSet, REBUILD_ALIAS, type DraftPayload } from './draft'
 
 /**
- * 保存草稿（create 或 update），返回创建 id → 真实 emailId 的映射。
- * 乐观并发：传 ifInState（上次 newState），冲突时代理/服务端返回 ifInStateMismatch。
+ * 保存草稿：没有就 create，已经有了就**重建**（建新的 + 删旧的）。
+ * 返回本轮之后应当被当作「这份草稿」的 emailId。
+ * 乐观并发：传 ifInState（上次 newState），冲突时服务端返回方法级 stateMismatch。
  */
 export async function saveDraft(
   accountId: Id,
   draft: { createId?: string; updateId?: string; payload: DraftPayload },
   ifInState?: string | null,
-): Promise<{ res: SetResponseLike; emailId: Id | null }> {
+): Promise<{ res: SetResponseLike; emailId: Id | null; leftover: boolean }> {
   const body: Record<string, unknown> = {}
   if (draft.createId) body.create = { [draft.createId]: buildDraftCreate(draft.payload) }
-  // update 走 draftUpdatePatch：**不带 keywords**（实测 keywords 是整体替换，
-  // 带上 create 那张底表会把草稿自己的 \Answered / \Forwarded 抹掉）。理由与用例在 ./draft.ts。
-  if (draft.updateId) body.update = { [draft.updateId]: draftUpdatePatch(draft.payload) }
+  else if (draft.updateId) Object.assign(body, draftRebuildSet(draft.updateId, draft.payload))
+  else throw new ApiError(500, 'jmap/set-failed', 500)
   if (ifInState) body.ifInState = ifInState
   const res = await callOne<SetResponseLike>(accountId, 'Email/set', body)
-  // 方法 ok 不代表草稿写进去了：失败在 notCreated/notUpdated 里。
+  // 方法 ok 不代表草稿写进去了：失败在 notCreated/notDestroyed 里。
   // 判不出来就返回成功，界面上会是「已保存」而草稿其实根本没落盘。
-  // create 走 createdIdOf（既查 notCreated/缺键，也要求真能抠出 id）；
+  // 两条路都以「能不能从 created 里抠出真 id」为准（createdIdOf 既查 notCreated/缺键也要 id）；
   // 「没抛错」不等于「写进去了」，判错一次就会在草稿箱里堆重复草稿。
-  if (draft.createId) {
-    const okCreate = createdIdOf(res, draft.createId)
-    if (!okCreate.ok) throw new ApiError(500, okCreate.reason ?? 'jmap/set-failed', 500)
-    return { res, emailId: okCreate.id ?? null }
-  }
-  const bad = setWriteFailed(res, draft.updateId ?? null, 'update')
-  if (bad.failed) throw new ApiError(500, bad.reason ?? 'jmap/set-failed', 500)
-  return { res, emailId: draft.updateId ?? null }
+  const alias = draft.createId ?? REBUILD_ALIAS
+  const okCreate = createdIdOf(res, alias)
+  if (!okCreate.ok) throw new ApiError(500, okCreate.reason ?? 'jmap/set-failed', 500)
+  // 重建时旧的那封没删掉 ⇒ 草稿箱里多出一份。新 id 仍然必须采纳，否则下一次保存
+  // 又拿旧 id 当「现有的那份」去销毁，越存越多。
+  const nd = res.notDestroyed
+  const leftover = !!(nd && Object.keys(nd).length > 0)
+  return { res, emailId: okCreate.id ?? null, leftover }
 }
 
 /** created 值可能是 {id} 对象或直接是 id 字符串，两种都兼容 */
