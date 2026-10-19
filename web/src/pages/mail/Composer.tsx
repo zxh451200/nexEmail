@@ -226,9 +226,12 @@ export function Composer({
 
   const hasBody = html.trim().length > 0 || text.trim().length > 0
 
-  const buildPayload = useCallback((): DraftPayload | null => {
+  // requireRecipients 只对**发送**成立：JMAP 的草稿本来就可以没有收件人。
+  // 以前这个函数只服务发送，要求收件人是对的；后来它也被"自动存草稿/关窗存盘"复用，
+  // 于是一封只写了主题的草稿永远存不进草稿箱——自动保存静默失败，关窗还会弹"保存失败"。
+  const buildPayload = useCallback((requireRecipients: boolean): DraftPayload | null => {
     if (!accountId) return null
-    if (!to.length && !cc.length && !bcc.length) return null
+    if (requireRecipients && !to.length && !cc.length && !bcc.length) return null
     const htmlPartId = 'alt-html'
     const textPartId = 'alt-text'
     let htmlValue = html || (text ? `<div>${text.replace(/\r?\n/g, '<br>')}</div>` : '')
@@ -322,7 +325,7 @@ export function Composer({
   const doSave = useCallback(
     async (auto: boolean): Promise<Id | null> => {
       if (!accountId) return null
-      const payload = buildPayload()
+      const payload = buildPayload(false)
       if (!payload) {
         if (!auto) toast.error(t('mail.compose.needRecipient'))
         return null
@@ -463,7 +466,7 @@ export function Composer({
       toast.error(t('mail.compose.noIdentity'))
       return
     }
-    const payload = buildPayload()
+    const payload = buildPayload(true)
     if (!payload) return
     // 发出去之前把待触发的自动保存取消：否则 900ms 的定时器会在「已发送」之后又把
     // 这封草稿 create/update 回草稿箱，用户看到的是一封不该存在的重复草稿。
