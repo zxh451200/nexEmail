@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { applyKeywords, createdIdOf, dataPlaneFailureText, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, REASON_KEYS, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome, type DataPlaneErrorLike } from './keywords.ts'
+import { applyKeywords, createdIdOf, dataPlaneFailureText, deliverySummary, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, REASON_KEYS, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome, type DataPlaneErrorLike } from './keywords.ts'
 
 const idt = (k: string) => k
 
@@ -285,6 +285,42 @@ test('写关键字必须发完整表：只发改动的那一个键会把它的�
 
   // 空底子 + 空 patch ⇒ 空表，而不是 undefined
   assert.deepEqual(applyKeywords(undefined, {}), {})
+})
+
+/* ------------------------------ 投递回执 deliverySummary ------------------------------ */
+
+test('投递回执按实测形状分档：delivered=no 就带上服务器原文', () => {
+  // 实测：EmailSubmission/get.deliveryStatus 按收件人键
+  const status = {
+    'someone@probe.test': { delivered: 'no', smtpReply: '550 5.1.2 Mailbox does not exist.', displayed: 'unknown' },
+    'wangfang@probe.test': { delivered: 'yes', displayed: 'unknown' },
+  }
+  const out = deliverySummary(status)
+  assert.equal(out.delivered, 1)
+  assert.equal(out.rejected.length, 1)
+  assert.equal(out.rejected[0].to, 'someone@probe.test')
+  assert.equal(out.rejected[0].reply, '550 5.1.2 Mailbox does not exist.', '拒绝原文是这句，界面要说它，不然用户只知道“没人回”')
+  assert.equal(out.unknown, 0)
+})
+
+test('不知道的不许猜：delivered 不是 yes/no 时算 unknown，既不算成功也不算退回', () => {
+  const out = deliverySummary({
+    'a@x.test': { delivered: 'pending' },
+    'b@x.test': {},
+    'c@x.test': { delivered: '' },
+    'd@x.test': { delivered: 'YES' },
+    'e@x.test': { delivered: ' No ' },
+  })
+  assert.equal(out.unknown, 3, `pending/缺键/空串都该是“不知道”：${JSON.stringify(out)}`)
+  assert.equal(out.delivered, 1, 'yes 大小写与空格容错')
+  assert.equal(out.rejected.length, 1, 'no 也一样容错')
+  assert.equal(out.rejected[0].reply, '', '没有 smtpReply 时给空串，由调用点决定怎么说')
+})
+
+test('状态读不到时全零：什么都别说比编一个结论好', () => {
+  for (const v of [null, undefined, {}, '不是对象', 42]) {
+    assert.deepEqual(deliverySummary(v as never), { rejected: [], delivered: 0, unknown: 0 }, `输入 ${JSON.stringify(v)}`)
+  }
 })
 
 /* ------------------------------ 列表摘要 snippetFrom ------------------------------ */

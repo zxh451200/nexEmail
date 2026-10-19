@@ -20,6 +20,7 @@ import { bodyPartText, createdIdOf, setBlobTemplates, setWriteFailed, vacationSe
 import { resolveBodyTexts, type BodyTexts } from './bodies'
 import type {
   CallResult,
+  DeliveryEntry,
   Email,
   EmailFilter,
   Id,
@@ -442,12 +443,34 @@ export function readCreatedId(value: unknown): Id | null {
   return null
 }
 
+/**
+ * 读一封投递的投递状态。
+ * 实测（正常模式 0.16.26）`EmailSubmission/get` 的 `deliveryStatus` 在提交后立刻就有值：
+ * `{"<收件人>":{"delivered":"no","smtpReply":"550 5.1.2 Mailbox does not exist.","displayed":"unknown"}}`，
+ * 说明 SMTP 真的跑了并把拒绝原文带了回来——「发出去了但没人收到」这件事本来是可以告诉用户的。
+ */
+export async function getSubmissionDelivery(
+  accountId: Id,
+  submissionId: Id,
+  opts?: { signal?: AbortSignal },
+): Promise<Record<string, DeliveryEntry>> {
+  const res = await callOne<{ list: Array<{ deliveryStatus?: Record<string, DeliveryEntry> }> }>(
+    accountId,
+    'EmailSubmission/get',
+    { ids: [submissionId], properties: ['id', 'deliveryStatus'] },
+    opts,
+  )
+  return res.list?.[0]?.deliveryStatus ?? {}
+}
+
 export interface SendResult {
   submissionId: Id | null
   /** 被发送那封邮件的真实 id：新建草稿时它是从 `created` 里抠出来的，不是我们写的别名 */
   emailId: Id | null
   /** 草稿有没有被挪进已发送。发信成功但移动失败时调用点必须说实话，不能报「已发送」了事 */
   movedToSent: boolean
+  /** 投递状态（按收件人键）。读不到就是空对象——什么都别说，别猜 */
+  delivery: Record<string, DeliveryEntry>
   res: SetResponseLike
 }
 
@@ -519,7 +542,17 @@ export async function sendFromDraft(
       movedToSent = false
     }
   }
-  return { submissionId: okSubmit.id ?? null, emailId, movedToSent, res: data }
+  // 投递状态单独读一次：读不到不影响「信已交给服务器」这个事实，所以这里不抛错，
+  // 拿不到就交回空对象，由调用点决定「什么都别说」。
+  let delivery: Record<string, DeliveryEntry> = {}
+  if (okSubmit.id) {
+    try {
+      delivery = await getSubmissionDelivery(accountId, okSubmit.id)
+    } catch {
+      delivery = {}
+    }
+  }
+  return { submissionId: okSubmit.id ?? null, emailId, movedToSent, delivery, res: data }
 }
 
 /* ---------------------------------- Identity ---------------------------------- */

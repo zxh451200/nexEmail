@@ -388,3 +388,39 @@ export function vacationSetOutcome(res: SetLike, existingId?: string | null): { 
   const id = typeof v === 'string' ? v : (v as { id?: string } | null | undefined)?.id
   return { ok: true, id: id ?? 'singleton' }
 }
+
+/** 实测 `EmailSubmission/get.deliveryStatus` 每项的形状（`delivered` 是 yes/no 词，不是布尔） */
+export interface DeliveryEntry {
+  delivered?: string
+  smtpReply?: string
+  displayed?: string
+}
+
+/**
+ * 投递回执汇总（实测：`deliveryStatus` 按收件人地址键，形如
+ * `{"someone@probe.test":{"delivered":"no","smtpReply":"550 5.1.2 Mailbox does not exist.","displayed":"unknown"}}`）。
+ *
+ * 「信交给服务器」不等于「信送到了」：本机实测提交成功后立刻就能读到 550 退回原文，
+ * 而界面以前只说「已交给服务器发送」，被退回的人永远不知道。
+ * 只认 yes/no 两种值；别的（含缺键、空串、`pending` 之类）一律算「不知道」——
+ * 不知道就不许猜成成功，也不许报成失败。
+ */
+export function deliverySummary(status: Record<string, DeliveryEntry> | null | undefined): {
+  rejected: Array<{ to: string; reply: string }>
+  delivered: number
+  unknown: number
+} {
+  const out: { rejected: Array<{ to: string; reply: string }>; delivered: number; unknown: number } = {
+    rejected: [],
+    delivered: 0,
+    unknown: 0,
+  }
+  if (!status || typeof status !== 'object') return out
+  for (const [to, entry] of Object.entries(status)) {
+    const flag = typeof entry?.delivered === 'string' ? entry.delivered.trim().toLowerCase() : ''
+    if (flag === 'yes') out.delivered += 1
+    else if (flag === 'no') out.rejected.push({ to, reply: (entry?.smtpReply ?? '').trim() })
+    else out.unknown += 1
+  }
+  return out
+}

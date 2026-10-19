@@ -22,6 +22,7 @@ import { Input } from '@/framework/ui/input'
 import { cn } from '@/lib/utils'
 import {
   createdIdOf,
+  deliverySummary,
   exceedsAttachmentLimit,
   formatBytes,
   formatFullDate,
@@ -486,11 +487,21 @@ export function Composer({
         sent = await sendFromDraft(accountId, { createId, payload }, identityId, sentMailboxId ?? null)
       }
       dirtyRef.current = false
-      // 信已经出去了，这一点不能因为下一步没成而被含糊掉；但「草稿还躺在草稿箱」是
-      // 用户下一步就会撞上的事（服务器不接受提交级联字段，移动是我们自己补的），
-      // 所以照实说一句，而不是只报成功。
+      // 「已交给服务器发送」是事实，但不能盖住两件用户下一步就会撞上的事：
+      // ① 草稿没搬走（服务器不接受提交级联字段，搬这一刀是我们自己补的）；
+      // ② 投递被退回（实测提交后 EmailSubmission/get 马上就能读到 550 原文）。
       if (sent && !sent.movedToSent) toast.warning(t('mail.compose.sentButDraftStays'))
       else toast.success(t('mail.compose.sent'))
+      const rejected = deliverySummary(sent?.delivery).rejected
+      if (rejected.length > 0) {
+        const first = rejected[0]
+        const detail = first.reply || t('mail.compose.deliveryNoReason')
+        toast.error(
+          rejected.length > 1
+            ? t('mail.compose.deliveryRejectedMany', { count: rejected.length, to: first.to, detail })
+            : t('mail.compose.deliveryRejected', { to: first.to, detail }),
+        )
+      }
       onSettled?.()
       onOpenChange(false)
     } catch (e) {

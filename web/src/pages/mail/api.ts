@@ -500,7 +500,7 @@ export function roleKeyOfMailbox(mb: Mailbox): string | null {
 }
 
 /** 邮件关键字标签、未读/标星判定与列表摘要在 keywords.ts（纯函数，能被 node --test 跑到） */
-export { applyKeywords, createdIdOf, dataPlaneFailureText, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_SEEN, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome, type DataPlaneErrorLike, type SetLike } from './keywords'
+export { applyKeywords, createdIdOf, dataPlaneFailureText, deliverySummary, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_SEEN, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome, type DataPlaneErrorLike, type DeliveryEntry, type SetLike } from './keywords'
 
 export function formatBytes(n: number | undefined | null): string {
   if (!n || n < 0) return '0 B'
