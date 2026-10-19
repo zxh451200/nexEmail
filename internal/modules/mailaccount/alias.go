@@ -251,6 +251,11 @@ func (s *Service) pushAliases(ctx context.Context, m *Mailaccount, list []string
 		}
 	}
 	if err := s.gw.SetAliases(ctx, m.StalwartDomainID, m.StalwartAccountID, locals); err != nil {
+		// 这里刻意保持**通用** 503，不学 gateway.upstreamErr 那样把上游原文拼进响应：
+		// Wrap(err) 只进日志，调用方拿到的是「邮箱服务暂时不可用」。
+		// 别名这条路上没有做过 safeText 打码，把它改成回显就是在没有打码保证的前提下
+		// 扩大上游文本的外泄面（Stalwart 的错误串可能带配置片段）。
+		// 要改成回显，先让这里也走 safeText 再说。
 		return response.Unavailable("error.unavailable").Wrap(err)
 	}
 	return nil

@@ -119,8 +119,21 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 
 **403 有两种，只有一种该说「没权限」**：`GET /mail/session` 遇到「这个账号还没绑定邮箱」回 `error.no_mailbox_bound`（说的是调用者自己，可以直接给出下一步），其余失败（越权、库出错）保持笼统 `error.forbidden`。判据是 picker 明确给的 `ErrNoMailbox`——不能写成「`picked == ""` 就算没邮箱」，越权与失败也带空 id，那样会把权限问题误报成「你没邮箱」；这条正是被自己的测试抓出来的。
 
-别名（`GET/POST/DELETE /mailaccounts/:id/aliases[/:aid]`）走**锁住账号行 → 算全量列表 → 先推上游成功、才改本地台账**的顺序：上游是整数组替换语义，反过来会留下一个永远收不到信的别名，台账就不可信了；两个并发新增如果不串行，后推的那份会少一项。`FOR UPDATE` 会横跨一次上游 HTTP 调用（秒级），这是刻意的取舍——宁可慢，也不要丢别名。上游成功而本地写失败时留一条 `mail_sync_log(kind="alias", target="alias:<账号ID>")`，补偿动作是**整表重推**（`ReconcileAliases`），一次就收敛两种漂移方向。别名长度上限 255，与列宽一致。
+**别名（`GET/POST/DELETE /mailaccounts/:id/aliases[/:aid]`）走**锁住账号行 → 算全量列表 → 先推上游成功、才改本地台账**的顺序：上游是整数组替换语义，反过来会留下一个永远收不到信的别名，台账就不可信了；两个并发新增如果不串行，后推的那份会少一项。`FOR UPDATE` 会横跨一次上游 HTTP 调用（秒级），这是刻意的取舍——宁可慢，也不要丢别名。上游成功而本地写失败时留一条 `mail_sync_log(kind="alias", target="alias:<账号ID>")`，补偿动作是**整表重推**（`ReconcileAliases`），一次就收敛两种漂移方向。别名长度上限 255，与列宽一致。
 
+
+## 后端拒绝文案的口径（AGENTS.md §3）
+
+邮箱两个模块的用户可见拒绝原因**全部走 i18n key**，文案只在 `config/locales/{zh-CN,en-US}.yaml` 的 `error:` 段存一份（24 个：`alias_*`、`password_*`、`mail_not_configured`、`upstream_failed` 带 `%s` 等）。**不要再写 `response.Xxx("error.conflict").WithMsg("中文")`**：`WithMsg` 会顶掉本地化结果（`core/response/errors.go` 的 `message()` 见 Msg 非空就直接用），英文会话的管理员会收到一句中文——这正是 2026-10-19 之前 26 处的状态。带动态细节的用位置参数（`response.Unavailable("error.upstream_failed", safeText(err, secrets...))`，框架是 `fmt.Sprintf`，不是 `{{var}}`）。
+
+两条纪律，都有对应的红：
+
+- **YAML 里含冒号的值必须加引号**。裸冒号会让整个语言包解析失败（`mapping values are not allowed in this context`），而 Go 编译照样过、应用启动才炸。测试进程加载真字典（`internal/modules/mailaccount/i18n_test.go` 的 TestMain），所以这种错在 `go test` 就红。
+- **用例断的是渲染后的句子，不是 key**。服务层契约是 key（`*response.Error`），但「这句话有没有讲清原因和下一步」只有在渲染后才成立；`errKey()` 比 key、`renderedMsg()` 比句子，两个都要。谁改了 key 名忘了补字典，会红在那句人话上（实测：从 `zh-CN.yaml` 删一条 → `文案要说明邮箱已停用，实际 "error.password_disabled"`）。
+
+例外，刻意保留的两种：`alias.go` 的 `pushAliases` 在上游失败时回**通用** `error.unavailable` + `Wrap(err)`（明细只进日志）——那条路上没走 `safeText`，改成回显就是在没有打码保证的前提下扩大上游文本外泄面；`NotConfiguredMsg` 常量只给启动日志用，同一句话的**用户可见**版本只在字典里，前端 parity 闸钉了两者相等。框架区的两个例外不在我们手里：`core/middleware/ratelimit.go` 的 429 仍是 `WithMsg` 硬码中文；`i18n check` 另报 4 条 `settings.security.*_one/_other`（框架自带字典的复数形式，该命令只提示）。
+
+前端 `mailaccount/contract.ts` 的镜像表 + 两道 mock 必须跟字典同步，由一条三方 parity 闸守着：后端字典 ↔ 后端 Go 里在用的 key ↔ 前端镜像表，三份清单各自现取，不许手抄名单（手抄清单是第二份拷贝，少抄一项就变假闸，本项目已经为此红过一次）。
 
 ## 双轨凭据与审计边界（必须让使用方知道）
 
