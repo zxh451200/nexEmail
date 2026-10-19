@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { applyKeywords, createdIdOf, dataPlaneFailureText, deliverySummary, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, REASON_KEYS, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome, type DataPlaneErrorLike } from './keywords.ts'
+import { applyKeywords, createdIdOf, dataPlaneFailureText, destroyOutcome, deliverySummary, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, REASON_KEYS, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome, type DataPlaneErrorLike } from './keywords.ts'
 
 const idt = (k: string) => k
 
@@ -448,4 +448,42 @@ test('maxChars 按字符（码点）截断，上限只管截不管顺序', () =>
   assert.equal(snippetFrom(cn, Number.POSITIVE_INFINITY), '一二三四五六七八九十')
   // html 兜底同样受 maxChars 约束（正文部件可能整封都没被服务器截断）
   assert.equal(snippetFrom(htmlEmail('<p>一二三四五六七八九十</p>'), 4), '一二三四')
+})
+
+/* ------------------------------------------------------------------ */
+/* destroy 的判定：方法 ok 不等于对象删掉了                              */
+/* ------------------------------------------------------------------ */
+
+test('destroyOutcome：全部真的出现在 destroyed 里才算删掉', () => {
+  const out = destroyOutcome({ destroyed: ['a', 'b'] }, ['a', 'b'])
+  assert.deepEqual(out.destroyed, ['a', 'b'])
+  assert.deepEqual(out.failed, [])
+})
+
+test('destroyOutcome：notDestroyed 里的带原因，其余照常算成功', () => {
+  const out = destroyOutcome(
+    { destroyed: ['a'], notDestroyed: { b: { type: 'mailboxHasEmail', description: 'Mailbox is not empty.' } } },
+    ['a', 'b'],
+  )
+  assert.deepEqual(out.destroyed, ['a'])
+  assert.deepEqual(out.failed, [{ id: 'b', reason: 'mailboxHasEmail' }])
+})
+
+test('destroyOutcome：上游静默忽略（ok 但 destroyed 空）必须算失败，不能报"已删除"', () => {
+  // 这正是 updateEmails 那类"回 ok 却一封没动"的形态；只看 await 没抛错就会谎报成功
+  const out = destroyOutcome({}, ['a'])
+  assert.deepEqual(out.destroyed, [])
+  assert.deepEqual(out.failed, [{ id: 'a', reason: 'jmap/missing-destroyed-entry' }])
+})
+
+test('destroyOutcome：destroyed 里混进来的别的 id 不计入本次结果', () => {
+  const out = destroyOutcome({ destroyed: ['someone-else'] }, ['a'])
+  assert.deepEqual(out.destroyed, [])
+  assert.deepEqual(out.failed, [{ id: 'a', reason: 'jmap/missing-destroyed-entry' }])
+})
+
+test('destroyOutcome：同一 id 既在 destroyed 又在 notDestroyed —— 按失败算（保守）', () => {
+  const out = destroyOutcome({ destroyed: ['a'], notDestroyed: { a: 'forbidden' } }, ['a'])
+  assert.deepEqual(out.destroyed, [])
+  assert.deepEqual(out.failed, [{ id: 'a', reason: 'forbidden' }])
 })

@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils'
 import type { Id, Mailbox } from './api'
 import { createMailbox, destroyEmails, destroyMailboxes, emailIdsInMailbox, renameMailbox } from './jmap'
 import { destroyRounds, doomedMailboxIds, folderLabel, normalizeMailboxName } from './folders'
-import { reasonKey } from './keywords'
+import { destroyOutcome, reasonKey } from './keywords'
 
 /**
  * 文件夹管理（二期）。所有形状都按 2026-10-19 的实测：
@@ -118,11 +118,10 @@ export default function MailboxManager({
         for (let i = 0; i < scan.ids.length; i += 50) {
           const chunk = scan.ids.slice(i, i + 50)
           const res = await destroyEmails(accountId, chunk)
-          const nd = res.notDestroyed ?? {}
-          const bad = Object.keys(nd)
-          for (const id of bad) mailFailures.push(id)
-          // `destroyed` 是真删掉的 id；没出现在 destroyed 里的也不算成功（上游可能整批拒）
-          mailGone += Array.isArray(res.destroyed) ? res.destroyed.length : 0
+          // 同一套判据：只有出现在 destroyed 里的才算真删掉；静默忽略（ok 但 destroyed 空）算失败
+          const out = destroyOutcome(res, chunk)
+          mailGone += out.destroyed.length
+          for (const f of out.failed) mailFailures.push(f.id)
         }
       }
       if (mailFailures.length > 0) {

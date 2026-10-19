@@ -18,6 +18,7 @@ import type { Methods, Requests } from 'jmap-jam'
 import { ApiError, http } from '@/framework/request/http'
 import { bodyPartText, createdIdOf, setBlobTemplates, setWriteFailed, vacationSetOutcome } from './api'
 import { resolveBodyTexts, type BodyTexts } from './bodies'
+import { destroyOutcome } from './keywords'
 import { changesArgs } from './changes'
 import { collectPagedIds } from './paging'
 import type {
@@ -434,13 +435,8 @@ export async function destroyMailboxes(
 ): Promise<{ destroyed: Id[]; failed: Array<{ id: Id; reason: string }> }> {
   if (ids.length === 0) return { destroyed: [], failed: [] }
   const res = await callOne<SetResponseLike>(accountId, 'Mailbox/set', { destroy: ids })
-  const destroyed = Array.isArray(res.destroyed) ? (res.destroyed as Id[]) : []
-  const nd = res.notDestroyed ?? {}
-  const failed = Object.entries(nd).map(([id, v]) => ({
-    id,
-    reason: (v && typeof v === 'object' && typeof (v as { type?: unknown }).type === 'string' ? (v as { type: string }).type : 'notDestroyed') as string,
-  }))
-  return { destroyed, failed }
+  // 判定统一交给 destroyOutcome：ok 但 destroyed 空（上游静默忽略）也算失败，别报"已删除"
+  return destroyOutcome(res, ids)
 }
 
 /**

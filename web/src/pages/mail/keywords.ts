@@ -354,6 +354,45 @@ export function setWriteFailed(
   return { failed: false }
 }
 
+export interface DestroyLike {
+  destroyed?: unknown
+  notDestroyed?: Record<string, unknown> | null
+}
+
+/**
+ * 判定一次 `destroy` 到底删掉了哪些。**方法 ok 不等于对象删掉了**：
+ * 上游有两种"看起来成功、其实没动"的形态，都实测见过（`updateEmails` 那次最典型）——
+ * 回 `ok` 但 `destroyed` 空、且 `notDestroyed` 也空。此时客户端若只看"没抛错"，
+ * 就会把一次完全没发生的删除报成"已删除"。
+ *
+ * 判据：请求里的 id 必须出现在 `destroyed` 里才算删掉；出现在 `notDestroyed` 或
+ * 两边都没有的，一律算失败（后者给 `jmap/missing-destroyed-entry`）。
+ * 同时避免把**别的** id（不是这次请求的）算进本次结果。
+ */
+export function destroyOutcome(
+  res: DestroyLike,
+  requested: string[],
+): { destroyed: string[]; failed: Array<{ id: string; reason: string }> } {
+  const typeOf = (v: unknown): string => {
+    if (typeof v === 'string') return v
+    if (v && typeof v === 'object') {
+      const t = (v as { type?: unknown }).type
+      if (typeof t === 'string') return t
+    }
+    return 'notDestroyed'
+  }
+  const listed = Array.isArray(res.destroyed) ? res.destroyed.filter((x): x is string => typeof x === 'string') : []
+  const nd = res.notDestroyed ?? {}
+  const destroyed: string[] = []
+  const failed: Array<{ id: string; reason: string }> = []
+  for (const id of requested) {
+    const inNot = Object.prototype.hasOwnProperty.call(nd, id)
+    if (listed.includes(id) && !inNot) destroyed.push(id)
+    else failed.push({ id, reason: inNot ? typeOf(nd[id]) : 'jmap/missing-destroyed-entry' })
+  }
+  return { destroyed, failed }
+}
+
 /**
  * create 类写操作的唯一收口：先看 notCreated/缺键，再把 created 里的真实 id 抠出来。
  *
