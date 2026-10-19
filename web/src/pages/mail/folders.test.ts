@@ -8,7 +8,6 @@ import {
   folderLabel,
   normalizeMailboxName,
 } from './folders.ts'
-import type { Id } from './api'
 
 // 一棵三层树：r ─ a ─ a1，r ─ b，还有与目标无关的 c
 const TREE = [

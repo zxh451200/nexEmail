@@ -27,7 +27,6 @@ import {
   KW_SEEN,
   roleKeyOfMailbox,
   sessionHasCapability,
-  setWriteFailed,
   snippetFrom,
   useJmapSession,
   useMailAccounts,
@@ -35,7 +34,6 @@ import {
   type Email,
   type Id,
   type Mailbox,
-  type SetLike,
 } from './api'
 import {
   EMAIL_LIST_PROPERTIES,

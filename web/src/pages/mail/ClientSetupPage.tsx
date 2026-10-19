@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { Check, Copy, Info } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { PageContainer, PageHeader } from '@/framework/components/PageHeader'
