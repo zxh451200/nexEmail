@@ -664,13 +664,17 @@ export default function MailPage() {
     {
       key: 'snippet',
       title: t('mail.field.preview'),
-      mobile: 'hidden',
+      // 手机上也要有摘要：这条列表的数据源是服务器的 `preview`（实测正常模式的 Stalwart
+      // 在默认属性集里就回它），而移动优先是本项目的要求——原来标 'hidden' 时，
+      // MobileCard 把整列滤掉（`columns.filter(c => c.mobile !== 'hidden')`），
+      // 手机上只剩主题/发件人/时间，今晚修的摘要通路在手机上等于看不见。
+      mobile: 'sub',
       render: (r) => {
         const e = emailById.get(r.primaryEmailId)
-        // 拿不到摘要就是**空**，不再回落成收件人。
-        // 原先写的是 `e?.preview || addressesText(e?.to)`，而 `preview` 在真机上永远不存在
-        // （它不是 JMAP 的 Email 属性），结果这一列永远印的是收件人列表——界面看着「有摘要」，
-        // 内容其实来自另一个字段，正是最难被发现的一类误导。留空格子比给假内容诚实。
+        // 拿不到摘要就是**空**，不回落成收件人。
+        // 老写法是 `e?.preview || addressesText(e?.to)`：一旦 preview 拿不到就印收件人列表，
+        // 界面看着「有摘要」、内容其实来自另一个字段，是最难被发现的那类误导。
+        // 留空格子比给假内容诚实（收件人在这里仍然有 from 那一列可看）。
         // 数据是纯文本（snippetFrom 只出纯文本），当普通字符串渲染，React 自带转义。
         const snippet = snippetFrom(e, LIST_SNIPPET_CHARS)
         if (!snippet) return null
