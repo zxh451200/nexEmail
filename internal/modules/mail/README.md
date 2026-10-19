@@ -104,7 +104,7 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 | `methodCalls` 的 JSON 形状 | 上游只认**数组形式** `[["Mailbox/changes",{…},"c1"]]`；写成对象形式 `[{"method":…,"arguments":…}]` 整批 HTTP 400 `notRequest`（生产 `jmap.ts:171` 用的是数组形式，所以这条只坑探针脚本——今晚那版一次性探针就死在这里，一整轮"上游全 400"是仪器坏了，不是服务器行为） |
 
 
-**还没验到的**（只剩这一条）：**出站 25 端口的真实可达性与 IP 段信誉**——要真实外发才测得出，本地单机测不出来，只有部署方能在目标网络里验。正常模式实例上能验的都验掉了：SMTP **确实尝试了**投递并把拒绝原文写进 `deliveryStatus`（实测 `550 5.1.2 Mailbox does not exist.`），所以「发信后什么都看不见」不是 Stalwart 的限制。
+**还没验到的**（这几条都**不是**本机能测出来的）：① **出站 25 端口的真实可达性与 IP 段信誉**——要真实外发才测得出；② **搜索的命中语义**——本机的 recovery 实例对 `subject`/`body`/`from`/`after` 一律回空 ids 且零错误，只有正常模式实例能分辨「搜不到」与「索引没建」；③ **Sieve 脚本激活后是否真的生效**——`SieveScript/get` 不回 `active`，只能靠真实收信观察；④ **普通用户视角的数据面**——只经 recovery 播种（哪怕已 bootstrap）的 store 上普通账号仍 403，浏览器点检要在正常模式实例上做。正常模式实例上能验的都验掉了：SMTP **确实尝试了**投递并把拒绝原文写进 `deliveryStatus`（实测 `550 5.1.2 Mailbox does not exist.`），所以「发信后什么都看不见」不是 Stalwart 的限制。
 
 **取证环境与教训（2026-10-19 补）**：上面标 **正常模式实测** 的行出自一台 `http://127.0.0.1:8080` 上的 Stalwart 0.16.26 社区版，正常模式、已完成 bootstrap、有真实邮箱账号（域名 probe.test，账号 spike@probe.test，accountId `b`，邮箱 id a=Inbox / d=Drafts / e=Sent）。而更早那台探针实例（卡在 bootstrap 模式、搜索/解析链坏掉、唯一账号没有邮件地址）上得出的三条「服务器行为」——**不返回 `preview`、正文读写不通、发信级联可用**——全部是**坏实例的观测**，本表已逐条更正，旧口径见各行括注。教训值得留着：读路径整体不可信的机器上，「服务器不返回 X」这类结论一概不成立，只能记成「这台机器验不了 X」。取证用的实例与脚本都是一次性临时资产，**跑完即删**（`D:\tmp\stwrk-normal\` 已于 2026-10-19 按要求清掉，包括它的 Sqlite store、`start1/start2.ps1`、各轮探针脚本与 `*.txt` 原始输出）——**别把那份目录当依赖**，要重建就按上面「环境与配方」那几行来：`stalwart.exe -c cfg.json`（`cfg.json` 就是存储定义，例如 `{"@type":"Sqlite","path":".../db/main.db"}`）→ recovery 模式（`STALWART_RECOVERY_MODE=true` + `STALWART_RECOVERY_ADMIN=<用户:口令>` + `STALWART_RECOVERY_MODE_PORT=18081`）里 `x:Domain/set` 建域、`x:Account/set` 建号 → 同一份 store 切正常模式；三条真机闸（`spike_test.go`、`live_proxy_test.go`、`web/src/pages/mail/stalwart-shapes.test.ts`）都只吃环境变量，指哪个端口都行（recovery 端口同时供管理与数据面，不必去抢 8080）。
 
@@ -169,7 +169,7 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 
 **两处 mock 自己撒谎、被真机闸/负控制抓出来的例子，留着当教材**：① `Mailbox/set.update` 恒回 `updated:{}`，客户端据此把一次真改名读成 `missing-updated-entry`；② 新加的"非空不许删"守卫第一版直接在 email 顶层找 `mailboxIds`，而 mock 的信是 `MockEmail`（在 `.fields` 里）——守卫于是从不触发，把真机必拒的删除在本地演成了成功。两次都是**先有一条对着真上游的闸或一次负控制**才暴露，不是靠读代码看出来的。
 
-**没验的**：删除时对**非空邮箱**的上游拒绝形态（`notDestroyed` 里的 type 串）没实测过，所以界面只在真的拿到失败键时才报原因，不假装知道上游会怎么回。对着真实代理的肉眼确认仍卡在「需要一台普通账号能用数据面的正常模式实例（要占 8080）」，见上面第 41–43 行那段。
+非空邮箱的拒绝形态**已经实测**：`notDestroyed:{id:{type:"mailboxHasEmail",description:"Mailbox is not empty."}}`，所以删除流程是「先清邮件、再一轮一层删邮箱」，不是「删邮箱顺带删信」。对着真实代理的肉眼确认仍卡在「需要一台普通账号能用数据面的正常模式实例（要占 8080）」，见上面第 41–43 行那段。
 
 **mock 模式下已经点过的（2026-10-19，Playwright + 真 DOM 事件驱动）**：新建顶层夹、按父级下拉建子夹（列表出现 `父 / 子`、侧栏按 `parentId` 缩进 16px）、改名（toast「已改名为…」）、删除有子级的父夹（确认框 → 一轮一层删干净、侧栏同步消失）。这一轮**顺带抓出 mock 自己的一个契约洞**：`Mailbox/set` 的 `update` 分支恒回 `updated:{}`，于是客户端按"成功键里有没有我改的那个 id"判定时把一次**真的改名**读成 `jmap/missing-updated-entry` —— 判定口径没错，是第二份契约漏了键，已补（`updated[id] = null`）。
 同一套驱动也给轮询修复做了**负控制**：把 `changesArgs` 改回发 `sinceState:null`，页面立刻弹「邮件同步中断，已改为重新加载完整列表」；修复版则是第一帧 `hasKey=false`、后续帧带 `"s1"/"s2"` 真 state、无提示。也就是说这两条浏览器结论不是空跑出来的。
