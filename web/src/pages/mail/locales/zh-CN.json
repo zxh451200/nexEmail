@@ -12,7 +12,9 @@
       "unknownMethod": "邮件服务器不支持这个操作",
       "setFailed": "邮件服务器没有写入成功",
       "other": "操作没有成功（{{reason}}）",
-      "unknown": "操作没有成功"
+      "unknown": "操作没有成功",
+      "mailboxHasChild": "这个文件夹里还有子文件夹",
+      "mailboxHasEmail": "这个文件夹里还有邮件"
     },
     "menu": "邮箱",
     "nav": {
@@ -246,6 +248,28 @@
       "summary": "{{total}} 项检查，通过 {{passed}} 项",
       "empty": "没有可运行的用例",
       "preview": "渲染效果预览（含恶意样本）"
+    },
+    "folders": {
+      "manage": "文件夹管理",
+      "newPlaceholder": "新文件夹名称",
+      "parent": "放在",
+      "parentTop": "顶层",
+      "create": "新建",
+      "none": "你还没有自己建的文件夹",
+      "renameTo": "重命名",
+      "save": "保存",
+      "deleteTitle": "删除文件夹",
+      "deleteBody": "删除「{{name}}」？它和里面的邮件会一起消失，且无法恢复。",
+      "deleteConfirm": "删除",
+      "deleted": "已删除「{{name}}」（共 {{n}} 个文件夹、{{mails}} 封邮件）",
+      "deletePartial": "「{{name}}」没删掉：{{reason}}",
+      "created": "已新建文件夹「{{name}}」",
+      "renamed": "已改名为「{{name}}」",
+      "failed": "操作没有成功：{{reason}}",
+      "nameEmpty": "名称不能是空的",
+      "systemNote": "收件箱、已发送、草稿、垃圾邮件、已删除这几类系统文件夹不在这里管理。",
+      "mailNotCleared": "有 {{n}} 封邮件没能删掉，文件夹先留着了",
+      "deleteTooMany": "这个文件夹里的邮件太多（超过 5000 封），只清了前面一部分，邮箱没有删掉"
     }
   }
 }

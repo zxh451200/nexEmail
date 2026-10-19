@@ -226,6 +226,8 @@ export const REASON_KEYS: Record<string, string> = {
   invalidproperties: 'mail.reason.invalidProperties',
   invalidresultreference: 'mail.reason.invalidReference',
   notfound: 'mail.reason.notFound',
+  mailboxhaschild: 'mail.reason.mailboxHasChild',
+  mailboxhasemail: 'mail.reason.mailboxHasEmail',
   forbidden: 'mail.reason.forbidden',
   serverunavailable: 'mail.reason.serverUnavailable',
   unknownmethod: 'mail.reason.unknownMethod',

@@ -100,7 +100,8 @@ func (lv *liveEnv) call(payload string) map[string]any {
 	lv.e.ServeHTTP(w, req)
 	lv.noLeak(w.Body.Bytes())
 	if w.Code != 200 {
-		lv.t.Fatalf("代理回 HTTP %d：%s", w.Code, truncate(w.Body.String()))
+		// 把请求体一起打印：只打印响应时，"哪一帧被拒"要靠猜（实测这条把排错方向带偏过一次）。
+		lv.t.Fatalf("代理回 HTTP %d：%s｜请求体 %s", w.Code, truncate(w.Body.String()), truncate(payload))
 	}
 	var env map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
@@ -368,6 +369,93 @@ func TestLiveProxy(t *testing.T) {
 		code, _, _ := lv.raw("/api/v1/mail/blob/someone-else/someblob?type=text%2Fplain&name=x", "GET", nil, "")
 		if code != 403 {
 			t.Errorf("别人的 blob 也代取了：HTTP %d", code)
+		}
+	})
+
+	t.Run("轮询：sinceState 只能省略或带真 state，带 null 上游必拒", func(t *testing.T) {
+		// 2026-10-19 实测：客户端早期首帧发 {"sinceState":null}，上游回方法层
+		// invalidArguments「invalid type: null, expected a borrowed string」，
+		// 于是每 45s 的轮询永久静默失败，而 mock 全绿。这里把这条契约钉在代理边界上。
+		base := lv.jmap(`[["Mailbox/changes",{"accountId":"` + lv.acct + `"},"c1"]]`)
+		newState, _ := base["newState"].(string)
+		if newState == "" {
+			t.Fatalf("省略 sinceState 没有拿到基线 state：%v", base)
+		}
+		// 基线帧要把已有邮箱全列进 created（键名是 created，不是 new）
+		if got := len(spikeList(base["created"])); got == 0 {
+			t.Errorf("基线帧 created 为空，但邮箱至少有收件箱：读它的新邮件信号永远是 false：%v", base)
+		}
+		if _, ok := base["new"]; ok {
+			t.Errorf("上游回了 new 字段？客户端只该信 created：%v", base)
+		}
+		for _, tc := range []struct {
+			label string
+			call  string
+		}{
+			{"sinceState=null", `[["Mailbox/changes",{"accountId":"` + lv.acct + `","sinceState":null},"c2"]]`},
+			{`sinceState="init"`, `[["Mailbox/changes",{"accountId":"` + lv.acct + `","sinceState":"init"},"c3"]]`},
+			{`sinceState=""`, `[["Mailbox/changes",{"accountId":"` + lv.acct + `","sinceState":""},"c4"]]`},
+		} {
+			got := lv.jmap(tc.call)
+			if typ, _ := got["type"].(string); typ != "invalidArguments" {
+				t.Errorf("%s 期望方法层 invalidArguments，实际 %v", tc.label, got)
+			}
+		}
+		// 带真 state 再问一次：必须是空增量，否则客户端会把"自己刚看过的东西"当新邮件
+		again := lv.jmap(`[["Mailbox/changes",{"accountId":"` + lv.acct + `","sinceState":"` + newState + `"},"c5"]]`)
+		if againNew, _ := again["newState"].(string); againNew != newState {
+			t.Errorf("同一 state 问两次结果不同（%s → %s），轮询会每帧都刷新", newState, againNew)
+		}
+		if n := len(spikeList(again["created"])); n != 0 {
+			t.Errorf("带基线 state 仍回 %d 个 created，增量语义不成立", n)
+		}
+	})
+
+	t.Run("删邮箱的两条保护与非递归的 inMailbox", func(t *testing.T) {
+		// 2026-10-19 实测的三条，全部是"界面按规范想象就会写错"的那种：
+		// · 非空邮箱删不掉 → notDestroyed.mailboxHasEmail（所以要先清邮件）
+		// · 有子级删不掉 → notDestroyed.mailboxHasChild，且同批先删子级也救不了父级
+		// · inMailbox 只认单个 id，给数组是**整批 HTTP 400 notRequest**（连方法级错误都不是）
+		created := lv.jmap(`[["Mailbox/set",{"accountId":"` + lv.acct + `","create":{"P":{"name":"live-父","role":null},"C":{"name":"live-子","parentId":"#P","role":null}}},"a"]]`)
+		pc := spikeMap(created["created"])
+		pbox, cbox := spikeMap(pc["P"]), spikeMap(pc["C"])
+		pID, _ := pbox["id"].(string)
+		cID, _ := cbox["id"].(string)
+		if pID == "" || cID == "" {
+			t.Fatalf("父子没建出来（parentId 的 #别名 不认了？）：%v", created)
+		}
+		t.Cleanup(func() {
+			lv.jmap(`[["Mailbox/set",{"accountId":"` + lv.acct + `","destroy":[` + `"` + cID + `","` + pID + `"]},"z"]]`)
+		})
+
+		mk := lv.jmap(`[["Email/set",{"accountId":"` + lv.acct + `","create":{"m":{"mailboxIds":{"` + cID + `":true},"subject":"live-nonempty","sentAt":"` +
+			time.Now().UTC().Format(time.RFC3339) + `","from":[{"email":"a@p3.test"}],"to":[{"email":"a@p3.test"}],` +
+			`"bodyStructure":{"type":"text/plain","partId":"t1"},"bodyValues":{"t1":{"value":"住在子文件夹里"}}}}},"b"]]`)
+		mid := spikeMap(spikeMap(mk["created"])["m"])["id"]
+		mailID, _ := mid.(string)
+		if mailID == "" {
+			t.Fatalf("没建出那封信，后面全部作废：%v", mk)
+		}
+
+		refused := lv.jmap(`[["Mailbox/set",{"accountId":"` + lv.acct + `","destroy":["` + cID + `"]},"c"]]`)
+		nd := spikeMap(refused["notDestroyed"])
+		if typ, _ := spikeMap(nd[cID])["type"].(string); typ != "mailboxHasEmail" {
+			t.Errorf("删非空邮箱期望 mailboxHasEmail，实际 %v", refused)
+		}
+		withChild := lv.jmap(`[["Mailbox/set",{"accountId":"` + lv.acct + `","destroy":["` + pID + `","` + cID + `"]},"d"]]`)
+		if _, still := spikeMap(withChild["notDestroyed"])[pID]; !still {
+			t.Errorf("同一批里删了子级就把父级也删掉了？父级应当仍被 mailboxHasChild 拒：%v", withChild)
+		}
+
+		// inMailbox 给数组：整批 400，代理不替上游圆场也不吞掉它
+		code, body, _ := lv.raw("/api/v1/mail/jmap", "POST", []byte(`{"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail"],"methodCalls":[["Email/query",{"accountId":"`+lv.acct+`","filter":{"inMailbox":["`+pID+`","`+cID+`"]},"properties":["id"],"limit":5,"sort":null},"q"]]}`), "application/json")
+		if code != 400 {
+			t.Errorf("inMailbox 数组期望 HTTP 400（上游整批拒），实际 %d：%s", code, truncate(string(body)))
+		}
+		lv.jmap(`[["Email/set",{"accountId":"` + lv.acct + `","destroy":["` + mailID + `"]},"f"]]`)
+		gone := lv.jmap(`[["Mailbox/set",{"accountId":"` + lv.acct + `","destroy":["` + cID + `","` + pID + `"]},"g"]]`)
+		if n := len(spikeList(gone["destroyed"])); n != 2 {
+			t.Errorf("清掉邮件并按后序删之后，两个邮箱都该删掉，实际 destroyed=%d：%v", n, gone)
 		}
 	})
 

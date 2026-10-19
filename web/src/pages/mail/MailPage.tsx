@@ -57,11 +57,13 @@ import {
   type KeywordsPatch,
   type SetResponseLike,
 } from './jmap'
+import { changesFound } from './changes'
 import type { ThreadEmailInput, ThreadRow } from './threads'
 import { buildThreadTrees, threadRows } from './threads'
 import ReaderView from './ReaderView'
 import Composer, { type ComposerSeed } from './Composer'
 import OooCard from './OooCard'
+import MailboxManager from './MailboxManager'
 
 interface Filters {
   keyword: string
@@ -135,11 +137,15 @@ function MailboxRail({
   activeId,
   loading,
   onSelect,
+  accountId,
+  onChanged,
 }: {
   mailboxes: Mailbox[]
   activeId: Id | null
   loading: boolean
   onSelect: (id: Id) => void
+  accountId: Id | null
+  onChanged: () => void
 }) {
   const { t } = useTranslation()
   if (loading && mailboxes.length === 0) {
@@ -171,6 +177,8 @@ function MailboxRail({
               active
                 ? 'border-primary bg-primary/10 font-medium text-primary'
                 : 'border-transparent text-foreground hover:bg-muted',
+              // 上游真的回 parentId（实测），层级就照它缩；没有 parentId 的行不动
+              mb.parentId ? 'ms-4' : '',
             )}
           >
             {roleKey === 'mail.role.inbox' ? (
@@ -192,6 +200,7 @@ function MailboxRail({
           </button>
         )
       })}
+      {accountId ? <MailboxManager accountId={accountId} mailboxes={mailboxes} onChanged={onChanged} /> : null}
     </nav>
   )
 }
@@ -242,6 +251,18 @@ export default function MailPage() {
     const inbox = mailboxes.find((mb) => (mb.role ?? '').toLowerCase() === 'inbox') ?? mailboxes[0]
     setMailboxId(inbox.id)
   }, [mailboxes, mailboxId])
+
+  // 文件夹集合变了：邮箱列表与邮件列表都要重取（删掉的邮箱里可能正是当前视图）
+  const onFoldersChanged = useCallback((deletedIds?: Id[]) => {
+    // 删除成功时必须把「当前正看着的那个夹」一起挑走，否则列表会继续去查一个已经不存在的
+    // mailboxId，界面变成"这儿什么都没有"。给 null 让上面选收件箱的 effect 重挑。
+    if (deletedIds && deletedIds.length > 0 && mailboxId && deletedIds.includes(mailboxId)) {
+      setOpenEmailId(null)
+      setMailboxId(null)
+    }
+    void qc.invalidateQueries({ queryKey: ['mail', 'mailboxes', accountId] })
+    void qc.invalidateQueries({ queryKey: ['mail', 'list', accountId] })
+  }, [qc, accountId, mailboxId, setOpenEmailId, setMailboxId])
 
   const byId = useMemo(() => new Map(mailboxes.map((mb) => [mb.id, mb])), [mailboxes])
   const roleOf = useCallback(
@@ -406,12 +427,16 @@ export default function MailPage() {
     let alive = true
     const tick = async () => {
       try {
+        // state 为 null 的第一帧是「拿基线」：实测上游此时把**每个已有 id 都列进 created**，
+        // 若照此判定 changed 就会在刚加载完再全量刷一次。基线只负责记下 newState。
+        const baseline = stateRef.current.email === null || stateRef.current.mailbox === null
         const [e, m] = await Promise.all([
           emailChanges(accountId, stateRef.current.email),
           mailboxChanges(accountId, stateRef.current.mailbox),
         ])
         if (!alive) return
         stateRef.current = { email: e.newState ?? stateRef.current.email, mailbox: m.newState ?? stateRef.current.mailbox }
+        if (baseline) return
         // 掉线后恢复：期间可能漏掉了变更，补一次全量刷新，并把「已恢复」告诉用户
         if (pollDownRef.current) {
           pollDownRef.current = false
@@ -419,8 +444,7 @@ export default function MailPage() {
           await refresh()
           return
         }
-        const changed = [...(e.new ?? []), ...(e.updated ?? [])].length > 0 || (e.destroyed ?? []).length > 0
-        if (changed) await refresh()
+        if (changesFound(e)) await refresh()
       } catch {
         if (!alive) return
         // 失败必须把 state 退回 null，让下一轮做全量：留着旧 state 就是每 45s 撞同一堵墙，
@@ -931,7 +955,14 @@ export default function MailPage() {
             <Inbox className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
             {mailboxId ? (byId.get(mailboxId) ? (roleKeyOfMailbox(byId.get(mailboxId)!) ? t(roleKeyOfMailbox(byId.get(mailboxId)!)!) : byId.get(mailboxId)!.name) : '') : t('mail.nav.mailboxes')}
           </summary>
-          <MailboxRail mailboxes={mailboxes} activeId={mailboxId} loading={mailboxesQ.isLoading} onSelect={(id) => { setMailboxId(id); setPage(1); setSelected([]) }} />
+          <MailboxRail
+            mailboxes={mailboxes}
+            activeId={mailboxId}
+            loading={mailboxesQ.isLoading}
+            onSelect={(id) => { setMailboxId(id); setPage(1); setSelected([]) }}
+            accountId={accountId}
+            onChanged={onFoldersChanged}
+          />
         </details>
         {listNode}
         {composerNode}
@@ -955,6 +986,8 @@ export default function MailPage() {
               setSelected([])
               setOpenEmailId(null)
             }}
+            accountId={accountId}
+            onChanged={onFoldersChanged}
           />
         </aside>
         {/* 列表：玻璃面板包住 DataTable 自身的不透明卡片，形成前后两层 */}

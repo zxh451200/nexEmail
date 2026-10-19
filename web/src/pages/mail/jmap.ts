@@ -18,6 +18,7 @@ import type { Methods, Requests } from 'jmap-jam'
 import { ApiError, http } from '@/framework/request/http'
 import { bodyPartText, createdIdOf, setBlobTemplates, setWriteFailed, vacationSetOutcome } from './api'
 import { resolveBodyTexts, type BodyTexts } from './bodies'
+import { changesArgs } from './changes'
 import type {
   CallResult,
   DeliveryEntry,
@@ -397,6 +398,76 @@ export async function destroyEmails(accountId: Id, ids: Id[]): Promise<SetRespon
   return callOne<SetResponseLike>(accountId, 'Email/set', { destroy: ids })
 }
 
+/* ---------------------------------- 文件夹（二期，实测形状） ---------------------------------- */
+
+/**
+ * `Mailbox/set` 的三个写操作。形状全部按 2026-10-19 实测：
+ * · create 认 `{name, parentId, role:null, sortOrder}`，`parentId` 可以是同批 `#别名` 或真邮箱 id；
+ *   成功回 `created:{别名:{id}}`（和 Email/set 一样是**对象**，不是字符串）。
+ * · update 改 `name`/`role` 都真生效（`updated:{id:null}` 就是成功形态）。
+ * · destroy 成功回 `destroyed:[id,…]`（数组），被拒的躺在按**邮箱 id** 键的 `notDestroyed` 里，
+ *   有子级时是 `{type:"mailboxHasChild"}` —— 而且同批里先删掉的子级救不了父级，必须一轮一层
+ *   （分轮逻辑在 ./folders.ts 的 `destroyRounds`，那边有闸）。
+ * 判定一律按「目标 id 有没有出现在成功键里」，绝不写成「await 没抛错就算成功」。
+ */
+export async function createMailbox(
+  accountId: Id,
+  p: { name: string; parentId?: Id | null; sortOrder?: number },
+): Promise<{ ok: boolean; id?: string; reason?: string }> {
+  const create: Record<string, unknown> = { name: p.name, role: null }
+  if (p.parentId) create.parentId = p.parentId
+  if (typeof p.sortOrder === 'number') create.sortOrder = p.sortOrder
+  const res = await callOne<SetResponseLike>(accountId, 'Mailbox/set', { create: { new: create } })
+  return createdIdOf(res, 'new')
+}
+
+export async function renameMailbox(accountId: Id, id: Id, name: string): Promise<{ ok: boolean; reason?: string }> {
+  const res = await callOne<SetResponseLike>(accountId, 'Mailbox/set', { update: { [id]: { name } } })
+  const bad = setWriteFailed(res, id, 'update')
+  return bad.failed ? { ok: false, reason: bad.reason } : { ok: true }
+}
+
+export async function destroyMailboxes(
+  accountId: Id,
+  ids: Id[],
+): Promise<{ destroyed: Id[]; failed: Array<{ id: Id; reason: string }> }> {
+  if (ids.length === 0) return { destroyed: [], failed: [] }
+  const res = await callOne<SetResponseLike>(accountId, 'Mailbox/set', { destroy: ids })
+  const destroyed = Array.isArray(res.destroyed) ? (res.destroyed as Id[]) : []
+  const nd = res.notDestroyed ?? {}
+  const failed = Object.entries(nd).map(([id, v]) => ({
+    id,
+    reason: (v && typeof v === 'object' && typeof (v as { type?: unknown }).type === 'string' ? (v as { type: string }).type : 'notDestroyed') as string,
+  }))
+  return { destroyed, failed }
+}
+
+/**
+ * 扫一个邮箱里的全部邮件 id（删文件夹前要先清空：实测上游不允许删非空邮箱，`mailboxHasEmail`）。
+ *
+ * `inMailbox` 只认单个 id（给它数组是整批 HTTP 400 `notRequest`），所以子树要一个邮箱一次扫描。
+ * 分页有上限：扫到顶就报 truncated，让界面说"没清干净"而不是假装删好了。
+ */
+const MAILBOX_SCAN_PAGE = 200
+const MAILBOX_SCAN_MAX_PAGES = 25
+
+export async function emailIdsInMailbox(accountId: Id, mailboxId: Id): Promise<{ ids: Id[]; truncated: boolean }> {
+  const ids: Id[] = []
+  for (let page = 0; page < MAILBOX_SCAN_MAX_PAGES; page += 1) {
+    const res = await callOne<{ ids: Id[] }>(accountId, 'Email/query', {
+      filter: { inMailbox: mailboxId },
+      position: page * MAILBOX_SCAN_PAGE,
+      limit: MAILBOX_SCAN_PAGE,
+      properties: ['id'],
+      sort: null,
+    })
+    const batch = res.ids ?? []
+    ids.push(...batch)
+    if (batch.length < MAILBOX_SCAN_PAGE) return { ids, truncated: false }
+  }
+  return { ids, truncated: true }
+}
+
 /* ---------------------------------- 草稿 / 发送 ---------------------------------- */
 
 /* 草稿载荷组装在 ./draft.ts（纯模块，能被 node --test 跑到）。
@@ -594,20 +665,32 @@ export async function setVacationResponse(
 /* ---------------------------------- 轮询增量 ---------------------------------- */
 
 export interface ChangesResult {
-  new: Id[]
+  /**
+   * 键名是 `created`，不是 `new`。
+   * 实测（Stalwart 0.16.26 + RFC 8620 §5.1）回的是 `created/updated/destroyed`；
+   * 这里曾写成 `new`，于是 `e.new ?? []` 恒空——**新到的邮件永远触发不了刷新**，
+   * 只有已读/删除这类 `updated` 才碰得到。mock 当时也返回 `created`，所以两边
+   * 各自都"对"，拼起来才是哑的：这类错只有对着真上游才照得出来。
+   */
+  created: Id[]
   updated: Id[]
   destroyed: Id[]
   newState: string
+  oldState?: string
+  hasMoreChanges?: boolean
   /** needManageRollback 等扩展位，容忍存在 */
   [extra: string]: unknown
 }
 
+/**
+ * `sinceState` 为 null 时必须**整个键不出现**，不能传 null（规则与取证见 ./changes.ts）。
+ */
 export async function emailChanges(accountId: Id, sinceState: string | null, opts?: { signal?: AbortSignal }): Promise<ChangesResult> {
-  return callOne<ChangesResult>(accountId, 'Email/changes', { sinceState }, opts)
+  return callOne<ChangesResult>(accountId, 'Email/changes', changesArgs(sinceState), opts)
 }
 
 export async function mailboxChanges(accountId: Id, sinceState: string | null, opts?: { signal?: AbortSignal }): Promise<ChangesResult> {
-  return callOne<ChangesResult>(accountId, 'Mailbox/changes', { sinceState }, opts)
+  return callOne<ChangesResult>(accountId, 'Mailbox/changes', changesArgs(sinceState), opts)
 }
 
 /** 一期无推送：轮询周期。太小会放大 JMAP 请求数，太大未读延迟明显 */

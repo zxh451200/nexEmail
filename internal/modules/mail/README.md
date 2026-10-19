@@ -39,7 +39,8 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 对部署方是一句话：**生产那台 Stalwart 必须完成过正常的 web 安装（bootstrap）**，`NEXADMIN_MAIL_ADMIN_USER/PASSWORD` 填安装时创建的管理员；把 recovery 播种的实例当生产实例交出去，等于交付一个开不出邮箱的系统。
 **但这是生产配置要求，不是验证限制**（2026-10-19 更正我自己写早的一条结论）：把 `NEXADMIN_MAIL_URL` 指到 recovery 端口、管理凭据填 recovery 管理员，**后端管理面这条链完整跑得通**——同一台 scratch 实例上实测走完「向导初始化 → 建域 `e2e.test` → 建邮箱行 → `POST /mailaccounts/:id/provision` 返回 `provisioned:true`（回读 `stalwartAccountId=e`、`stalwartDomainId=c`、`lastSyncAt` 有值）→ `POST .../passwords` 拿到一次性口令」，全程 200；随后 `GET /mail/accounts`、`GET /mail/session` 都正常，session 的 `apiUrl=/api/v1/mail/jmap`、`downloadUrl=/api/v1/mail/blob/{accountId}/{blobId}?type={type}&name={name}`，客户端的 `firstUsableAccount` + `accountIdFromSession` 在真实回包上挑出 `accountId="e"`。
 **这条能力的边界要看 store（两处观测不同，别当通用结论）**：上面那次用的是**先前跑过正常模式**的 store，recovery 端口对普通账号也供数据面；而今晚在一份**只经 recovery 播种、从未进过正常模式**的新 store 上（域名 `p2.test`），普通账号打 `/jmap/session` 与 `POST /jmap/` 一律 `403 You do not have enough permissions`，只有 recovery 管理员能用管理对象。所以「把 URL 指到 recovery 端口就能验普通用户视角」这句不要照抄——要验普通用户的数据面，仍需一台正常模式实例；挪不开端口（`STALWART_*` 改不动，`x:NetworkListener/set` 的 `bind` 六种形状全被拒：数组/字符串/索引 map/`{host,port}` 报 `Invalid value|key for object property ["bind"]`，`endpoint` 报 `Invalid property`；只播种过的 store 上 `x:NetworkListener/get` 是空列表，说明端口来自内建默认值）。
-所以真机上**只剩一处空白**：React 层对着真代理点一遍（本机浏览器连接器只能导航、`evaluate_script` 一直超时，同一晚第二次；mock 模式下阅读区/回复/发送那三条通路已经点过）。别再把它当成"开通流程没验过"。
+所以真机上**只剩一处空白**：React 层对着真代理点一遍（mock 模式下阅读区/回复/发送那三条通路已经点过）。别再把它当成"开通流程没验过"。
+它的阻塞点是上一条那个 store 边界，不是浏览器：浏览器连接器今晚已经恢复（`evaluate_script` 能跑），但没有一台**普通账号能用数据面**的上游，页面点进去也只能拿到 403——要验就得有一台正常模式实例，而它的 HTTP 监听钉死 8080（本机是用户自己开发后台的端口，不占）。这一段要么等部署方在目标机上点，要么让用户临时腾出 8080 十分钟。
 顺带记两条这次**验到**的行为：上游 401 会被代理成 503，消息里只有方法名与原因、不含凭据；给没开通的账号发口令是 409（不是静默成功）。
 
 ## 上游实测事实（本地 Stalwart 0.16.26 社区版，2026-10-17，Windows 单机 + RocksDB）
@@ -96,6 +97,10 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 | 正文读取（**正常模式实测**） | `bodyValues` 在这台服务器上**永远是 `{}`**——`fetchBodyValues:true` 配 `maxBodyValueBytes` 1MB、不给 `properties` 走默认属性集、显式只请求 `textBody+bodyValues`，三种取法都拿到空 map。**别把「读不到正文」当成实例毛病**：正文的出口是部件自带的 `blobId`。`textBody`/`htmlBody` 的每个部件都回真 `blobId`，用 `/jmap/download/{accountId}/{partBlobId}/body?accept=<该部件 type>` 直接拿到该部件正文（实测 200，text/plain 部件返回 `SUBPARTS-PLAIN-BODY`，text/html 部件返回 `<p>SUBPARTS-HTML-BODY</p>`）。部件实测形状：`{"partId":"1","blobId":"cen29qf…gey","size":19,"name":null,"type":"text/plain","charset":"utf-8","disposition":null,"cid":null,"language":null,"location":null}`。两个坑：partId 是**服务器分配的** `"1"`/`"2"`（我们 create 时写的 `tp1`/`hp1` 不回显，不能拿它去索引），外层 multipart 的 `bodyStructure.partId` 是 **null**。还有一个会骗人的坑：整封 MIME（消息级 `blobId`）里的文本部件是 `Content-Transfer-Encoding: base64`，**直接对原始 MIME 做正则找正文一定找不到中文**——要判正文在不在，得按部件 `blobId` 下载（那条返回的是解码后的文本）或看 `preview`。顺带保留一条早期记下的客户端 bug（已修，与实例无关）：`getEmails` 的 `maxBodyValueBytes` 默认值原本是 `0`，语义是「每个正文部件最多回这么多字节」，等于一边 `fetchBodyValues:true` 一边把正文清空——在任何按规范实现的服务器上都是空白正文，现已改成 2MB |
 | 删除关键字怎么发 | 被取消的关键字要**显式发 `false`**，不要靠省略键。省略在实测的替换语义下确实是删掉，但在 RFC 8621 描述的合并语义下含义正好相反（= 保持原样）——靠省略就等于把正确性押在「厂商不走规范」上，上游哪天回归规范，取消标星/取消已读会静默失效而单测一条都不红。`applyKeywords` 现在两种语义下都正确。 |
 | 上游错误详情会回显请求体 | 参数解析失败时上游直接回 HTTP 400 `urn:ietf:params:jmap:error:notRequest`，`detail` 里**原样带上整个请求 JSON**。凭据不在体里（Basic 头由代理注入），而且代理 `forward` 是原样流式转发、不把响应体写进日志（`internal/mail/jmap/handlers.go`），所以这份回显只回到发起者自己手里——但排查时**别把这类响应体贴进工单或日志**，里面是完整的草稿正文 |
+| 轮询第一帧怎么发（`Email/changes` / `Mailbox/changes`） | **`sinceState` 为 null 时必须整个键省略**，真机四种回答实测如下：`{"sinceState":null}` → 方法层 `invalidArguments`「invalid type: null, expected a borrowed string」；`"init"` 与 `""` → `invalidArguments`「invalid JMAP State」；**省略该键** → 正常返回基线（`oldState:"n"`，并把**每个已有 id 列进 `created`**）；带上一次拿到的 `newState` → `created/updated/destroyed` 全空且 `newState` 不变。这条之前客户端写法是 `{ sinceState }`（null 直接进 JSON），于是**每次首帧和每次出错重试都必定抛错**，界面上表现为"永不自动刷新"，而 mock 全绿。规则与闸见 `web/src/pages/mail/changes.ts` + `changes.test.ts` + `live_proxy_test.go` 的「轮询」子测试 |
+| `*\/changes` 的增量字段名 | 是 `created`，**不是 `new`**（RFC 8620 §5.1，真机回包一致）。`ChangesResult` 早期声明成 `new`，`e.new ?? []` 恒 undefined，结果是**新邮件到站永远判不出 changed**——只有已读/删除（走 `updated`）才碰得到刷新。mock 当时也返回 `created`，两边各自都"对"，拼起来才是哑的 |
+| `methodCalls` 的 JSON 形状 | 上游只认**数组形式** `[["Mailbox/changes",{…},"c1"]]`；写成对象形式 `[{"method":…,"arguments":…}]` 整批 HTTP 400 `notRequest`（生产 `jmap.ts:171` 用的是数组形式，所以这条只坑探针脚本——今晚那版一次性探针就死在这里，一整轮"上游全 400"是仪器坏了，不是服务器行为） |
+
 
 **还没验到的**（只剩这一条）：**出站 25 端口的真实可达性与 IP 段信誉**——要真实外发才测得出，本地单机测不出来，只有部署方能在目标网络里验。正常模式实例上能验的都验掉了：SMTP **确实尝试了**投递并把拒绝原文写进 `deliveryStatus`（实测 `550 5.1.2 Mailbox does not exist.`），所以「发信后什么都看不见」不是 Stalwart 的限制。
 
@@ -126,6 +131,43 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 | `mail.max_attachment_mb` | 25 | 单个附件上限，超限在转发前拒绝 |
 | `mail.blocked_extensions` | `exe,scr,js,vbs,jar,bat,cmd,com,lnk,iso,img,msi` | 危险扩展名黑名单，命中即拒，不外送 |
 | `mail.request_timeout_sec` | 30 | 代理到 Stalwart 的超时 |
+
+### 二期前置能力实测（2026-10-19，同一台 0.16.26 实例、recovery 端口 18082，由 recovery 管理员代跑普通账号 `b`）
+
+只列结论，每条都是这一轮直接问上游问出来的（一次性脚本，跑完即删）。做二期前先读这张表，别按 JMAP 规范想象上游的行为。
+
+| 能力 | 实测结论 |
+|---|---|
+| 子文件夹 | **能做**，此前「子文件夹做不了」的记录作废：`Mailbox/set.create` 的 `parentId` 既认同批 `#别名`，也认真 id，`Mailbox/get` 原样读回 `parentId`（`{id:k,name:"p2-根/子",parentId:"j"}`）。当初那条错结论的成因是探针把**账号 id** 当 parentId 传了 |
+| 删除有子级的邮箱 | `Mailbox/set.destroy` 回 `notDestroyed:{父id:{type:"mailboxHasChild",description:"Mailbox has at least one children."}}`，同批里子级删掉了、父级仍拒。界面必须按「先删子、再删父」的顺序，且不能把这种父级当成删除成功 |
+| `Mailbox/set.update.role` | **真改得动**：`role:"archive"` 写进去读回来就是 `archive`，改回 `null` 也生效。所以 role 不是只读展示字段——邮箱管理页要么允许改并解释语义，要么显式锁住，别只做前者的一半 |
+| `inMailbox` 递归性 | **不递归**：信在子级 `l` 里，`Email/query.filter.inMailbox=父id` 回 `ids:[]`。「连同子文件夹一起看/一起搜」得由客户端先收集后代 id 再发 `inMailbox:[…]`（数组），上游不会替你做 |
+| Sieve 写脚本 | 方法名是 `SieveScript/set`（`Sieve/set` 仍 `unknownMethod`）。create **只认 `{name, blobId}`**：带 `active` 直接 `notCreated:{sv:{type:"invalidProperties",properties:["active"]}}`。激活走顶层 `activate:["<id>"]`（也接受同批 `#别名`），`deactivate`、`destroy` 都接受且不报错 |
+| Sieve 激活状态怎么读 | 读不到。`SieveScript/get` 即使显式要 `active`/`size`/`totalSize`，也只回 `{id,name,blobId}`；`activate` 调用前后 `newState` 都不变。**「过滤器真的生效了吗」这条在本机上无法证实**，要靠真实收到一封信看它落进哪个邮箱，或在正常模式实例上复验 |
+| 邮件搜索 | **这台机器验不了，不等于 Stalwart 不能搜**。不带 filter 与 `inMailbox` 都能命中刚建的那封；而 `subject`/`body`/`from`/`after`（值都确实匹配）**一律 `ids:[]` 且零错误、`canCalculateChanges:true`**——空结果长得和"没有匹配"一模一样，是最坏的一类假阴性。另外筛选名白名单里没有 `textBody`，也没有 `collation`（都回 `unsupportedFilter`）。二期做搜索前必须先在正常模式实例上复验这一行 |
+| `Email/copy` | 同账号内复制被直接拒：`invalidArguments`「From accountId is equal to fromAccountId」。跨文件夹搬邮件仍然只有 `Email/set.mailboxIds` 一条路 |
+| `inMailbox` 只认单值（2026-10-20 复测） | 给**数组**（哪怕只有一个元素）不是方法级错误，而是**整批 HTTP 400 `notRequest`**，`detail` 回显整个请求体。`inMailboxOtherThan` 反过来是接受数组的。所以「连同子文件夹一起看」只能一个邮箱发一条查询、客户端自己并结果，上游不会替你递归 |
+| 删非空邮箱（2026-10-20 复测） | `notDestroyed:{id:{type:"mailboxHasEmail",description:"Mailbox is not empty."}}`——**上游不会顺带把信删掉**。删文件夹的正确顺序是：先把它与后代里每个邮箱的信删干净（`Email/query inMailbox=<单个 id>` 分页扫 → `Email/set.destroy`），再一轮一层删邮箱（`mailboxHasChild`）。两件事都在 `MailboxManager.onDelete` 里 |
+| 探针自己的坑 | `methodCalls` 在这台上游只认**数组形式** `[["Mailbox/get",{…},"c1"]]`；写成 `[{"method":…,"arguments":…}]` 整批 HTTP 400 `notRequest`。第一轮探针就是因为这个把"上游全 400"误当成服务器行为 |
+
+### 已落地的二期能力：文件夹管理（2026-10-19）
+
+上面那张表里「子文件夹可做」成立之后才动手的。代码在三处，各自的职责不要混：
+
+| 位置 | 承担什么 |
+|---|---|
+| `web/src/pages/mail/folders.ts` | 纯逻辑：`childrenOf` / `descendantsOf`（后序）/ `destroyRounds`（**一轮一层**，因为同批先删子级救不了父级）/ `mailboxScopeIds`（`inMailbox` 不递归，查子树要自己带齐后代 id）/ `subtreeEmailCount` / `folderLabel` / `normalizeMailboxName`。闸：`folders.test.ts`（9 条，含"一轮全删"这个子——它必须且只让分层那条变红） |
+| `web/src/pages/mail/jmap.ts` 的 `createMailbox` / `renameMailbox` / `destroyMailboxes` | 只有上游形状：create 发 `{name, parentId, role:null, sortOrder}`，判定走 `createdIdOf` / `setWriteFailed`（**判键不判真值**，`updated:{id:null}` 才是成功），destroy 读 `destroyed:[…]` + 按 id 键的 `notDestroyed` |
+| `web/src/pages/mail/MailboxManager.tsx` | 界面：`MailboxRail` 底部的「文件夹管理」入口，新建（父级用**下拉**，不让人敲 id——当初误判「子文件夹做不了」就是因为把账号 id 当 parentId 传）、行内改名、删除前报「连同 N 封邮件」。有 `role` 的系统邮箱不在这里管理 |
+
+`mail.mock.ts` 同步补了实测形状：`parentId` 支持同批 `#别名` 与真 id、父级不存在记进 `notCreated`、`destroy` 真的实现了并演 `mailboxHasChild`（**同一批里子级删了父级照样拒**）与 `mailboxHasEmail`（**非空邮箱删不掉**，以前 mock 会"顺手把信也删了"，等于替上游圆场）。删除流程因此是「先清邮件、再一轮一层删邮箱」，确认框**不再报封数**（那个数字只能来自缓存里的 `totalEmails`，轮询只告诉你有变化，拿它承诺当下事实一定会说谎），真实数字等删完再报。
+
+**两处 mock 自己撒谎、被真机闸/负控制抓出来的例子，留着当教材**：① `Mailbox/set.update` 恒回 `updated:{}`，客户端据此把一次真改名读成 `missing-updated-entry`；② 新加的"非空不许删"守卫第一版直接在 email 顶层找 `mailboxIds`，而 mock 的信是 `MockEmail`（在 `.fields` 里）——守卫于是从不触发，把真机必拒的删除在本地演成了成功。两次都是**先有一条对着真上游的闸或一次负控制**才暴露，不是靠读代码看出来的。
+
+**没验的**：删除时对**非空邮箱**的上游拒绝形态（`notDestroyed` 里的 type 串）没实测过，所以界面只在真的拿到失败键时才报原因，不假装知道上游会怎么回。对着真实代理的肉眼确认仍卡在「需要一台普通账号能用数据面的正常模式实例（要占 8080）」，见上面第 41–43 行那段。
+
+**mock 模式下已经点过的（2026-10-19，Playwright + 真 DOM 事件驱动）**：新建顶层夹、按父级下拉建子夹（列表出现 `父 / 子`、侧栏按 `parentId` 缩进 16px）、改名（toast「已改名为…」）、删除有子级的父夹（确认框 → 一轮一层删干净、侧栏同步消失）。这一轮**顺带抓出 mock 自己的一个契约洞**：`Mailbox/set` 的 `update` 分支恒回 `updated:{}`，于是客户端按"成功键里有没有我改的那个 id"判定时把一次**真的改名**读成 `jmap/missing-updated-entry` —— 判定口径没错，是第二份契约漏了键，已补（`updated[id] = null`）。
+同一套驱动也给轮询修复做了**负控制**：把 `changesArgs` 改回发 `sinceState:null`，页面立刻弹「邮件同步中断，已改为重新加载完整列表」；修复版则是第一帧 `hasKey=false`、后续帧带 `"s1"/"s2"` 真 state、无提示。也就是说这两条浏览器结论不是空跑出来的。
 
 ## 目录同步（走管理面对象，不再走 SCIM）
 

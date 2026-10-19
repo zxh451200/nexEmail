@@ -82,6 +82,16 @@ class StateMismatchError extends Error {
   }
 }
 
+/**
+ * 【实测 0.16.26】`*\/changes` 的参数错是**方法层** `invalidArguments`，
+ * 不是 notFound/空结果。用这个异常让 dispatch 产出 problem。
+ */
+class InvalidArgumentsError extends Error {
+  constructor(description: string) {
+    super(description)
+  }
+}
+
 const MB = {
   inbox: 'mb-inbox',
   sent: 'mb-sent',
@@ -592,6 +602,41 @@ function methodError(type: string, status = 400): Record<string, unknown> {
 }
 
 /**
+ * 按当前 emails 重算每个邮箱的 totalEmails/unreadEmails。
+ * 【为什么要有这个】真机的这两个计数是服务器维护的，而 mock 以前写死 0 且没人更新：
+ * 于是界面上「连同里面的 N 封邮件会一起消失」在本地永远是 0 封，
+ * 那句提示就成了只有 mock 会说谎的话。计数在读取时重算，保证任何写法都不会漏更新。
+ */
+function recountMailboxes() {
+  for (const mb of mailboxes) {
+    const inHere = emails.filter((e) => mailboxIdsOf(e)[mb.id] === true)
+    mb.totalEmails = inHere.length
+    mb.unreadEmails = inHere.filter((e) => {
+      const kw = (e.fields.keywords as Record<string, boolean> | undefined) ?? {}
+      return !(kw['$seen'] === true || kw['\\Seen'] === true)
+    }).length
+  }
+}
+
+/**
+ * 按真机规则演 `Email/changes` 与 `Mailbox/changes` 的 sinceState（2026-10-19 实测）：
+ * · 该键**出现且为 null** → `invalidArguments`「invalid type: null, expected a borrowed string」
+ * · 值为 `"init"`、`""` 等非发过的 token → `invalidArguments`「invalid JMAP State」
+ * · 该键**整个省略** → 全量基线：已有 id 一律列进 `created`
+ * mock 的 state token 形如 `s7`，所以用 `/^s\d+$/` 当"发过的 state"判据。
+ * 少了这三条，客户端第一帧带 null 的写法在 mock 里能跑、在真机上必红。
+ */
+function changesOf(accountId: Id, args: Record<string, unknown>, current: string, allIds: Id[]): Record<string, unknown> {
+  if (Object.prototype.hasOwnProperty.call(args, 'sinceState')) {
+    const since = args.sinceState
+    if (since === null) throw new InvalidArgumentsError('invalid type: null, expected a borrowed string')
+    if (typeof since !== 'string' || !/^s\d+$/.test(since)) throw new InvalidArgumentsError('invalid JMAP State')
+    return { accountId, oldState: since, newState: current, hasMoreChanges: false, created: [], updated: [], destroyed: [] }
+  }
+  return { accountId, oldState: 's0', newState: current, hasMoreChanges: false, created: allIds, updated: [], destroyed: [] }
+}
+
+/**
  * 同一次 HTTP 请求里的 creation-id 映射（`Email/set.create` 的别名 → 真实 id）。
  * 只在**本批次**有效：JMAP 的 `#别名` 引用本来就只在一个 Request Object 内成立，
  * 存成模块级全局会让「上一次请求的别名」被下一次误解析，mock 就成了真机做不到的样子。
@@ -604,6 +649,7 @@ function dispatch(method: string, args: Record<string, unknown>, batch: Batch): 
 
   switch (method) {
     case 'Mailbox/get': {
+      recountMailboxes()
       const props = (args.properties as string[] | undefined) ?? ['id', 'name', 'role', 'parentId', 'sortOrder', 'totalEmails', 'unreadEmails']
       refreshCounters()
       return {
@@ -619,7 +665,7 @@ function dispatch(method: string, args: Record<string, unknown>, batch: Batch): 
       }
     }
     case 'Mailbox/changes': {
-      return { accountId, oldState: String(args.sinceState ?? mailboxesState), newState: mailboxesState, created: [], updated: [], destroyed: [] }
+      return changesOf(accountId, args, mailboxesState, mailboxes.map((mb) => mb.id))
     }
     case 'Mailbox/query': {
       const filter = (args.filter ?? {}) as Record<string, unknown>
@@ -630,11 +676,16 @@ function dispatch(method: string, args: Record<string, unknown>, batch: Batch): 
       return { accountId, queryState: mailboxesState, total: list.length, position: 0, ids: list.map((mb) => mb.id), canCalculateUpdatesFromResult: false }
     }
     case 'Mailbox/set': {
+      recountMailboxes()
       // 实测：顶层 `updateEmails` 服务器**根本不认**，照旧回 ok 且 oldState==newState、
       // 一封都没动。mock 必须演成一样，否则「移动」这种写法在本地永远测不出问题。
       const ignoredTopLevel = args.updateEmails as Record<string, Id[]> | undefined
       const update = args.update as Record<string, Record<string, unknown>> | undefined
       const notUpdated: Record<string, unknown> = {}
+      // 【实测】改成功的邮箱记在 `updated:{<id>:null}` 里——值是 null 但键必须在。
+      // 这里以前恒回 `updated:{}`，于是客户端按"成功键里有没有我改的那个 id"判定时
+      // 会把一次真的改名读成失败（jmap/missing-updated-entry），本地永远练不到改名。
+      const updated: Record<string, unknown> = {}
       if (update) {
         for (const [id, patch] of Object.entries(update)) {
           const mb = mailboxes.find((x) => x.id === id)
@@ -649,6 +700,7 @@ function dispatch(method: string, args: Record<string, unknown>, batch: Batch): 
             continue
           }
           Object.assign(mb, patch)
+          updated[id] = null
         }
         mailboxesState = nextState()
       }
@@ -656,16 +708,63 @@ function dispatch(method: string, args: Record<string, unknown>, batch: Batch): 
         return { accountId, oldState: mailboxesState, newState: mailboxesState, created: {}, updated: {}, destroyed: [], notCreated: {}, notDestroyed: {} }
       }
       const created: Record<string, unknown> = {}
+      const notCreated: Record<string, unknown> = {}
       const create = args.create as Record<string, Record<string, unknown>> | undefined
       if (create) {
+        // 【实测 0.16.26】parentId 认两种写法：真邮箱 id 与**同批别名** `#localId`。
+        // mock 要是不解析别名，本地就永远练不出「父子同批创建」这条真实路径。
+        const aliasToId: Record<string, string> = {}
         for (const [cid, body] of Object.entries(create)) {
+          const rawParent = typeof body.parentId === 'string' ? body.parentId : null
+          const parentId: Id | null = rawParent?.startsWith('#') ? aliasToId[rawParent.slice(1)] ?? null : rawParent
+          if (parentId != null && !mailboxes.some((mb) => mb.id === parentId)) {
+            // 父级不存在不许当建成功：记在 notCreated 里（上游的键名我没实测过，
+            // 这里只保证「不会谎报成功」，具体 type 留给真机闸去钉）
+            notCreated[cid] = { type: 'invalidProperties', description: 'Parent mailbox not found.', properties: ['parentId'] }
+            continue
+          }
           const id = `mb-${genId().slice(-8)}`
-          mailboxes.push({ ...(body as unknown as Mailbox), id })
+          mailboxes.push({ ...(body as unknown as Mailbox), id, parentId, totalEmails: 0, unreadEmails: 0 })
           created[cid] = { id }
+          aliasToId[cid] = id
         }
         mailboxesState = nextState()
       }
-      return { accountId, oldState: mailboxesState, newState: mailboxesState, created, updated: {}, notUpdated, destroyed: [], notCreated: {}, notDestroyed: {} }
+      const destroyed: Id[] = []
+      const notDestroyed: Record<string, unknown> = {}
+      for (const id of (args.destroy as Id[] | undefined) ?? []) {
+        const mb = mailboxes.find((x) => x.id === id)
+        if (!mb) {
+          notDestroyed[id] = { type: 'notFound', description: 'Mailbox not found.' }
+          continue
+        }
+        // 【实测】有子级就拒，**同一批里先删掉的子级也救不了它**（真机同一批：子级进了 destroyed、
+        // 父级仍回 mailboxHasChild）。所以这里的判定看的是"当前 mailboxes 里还有没有孩子"，
+        // 而本批已删的邮箱在循环里还没被移出 mailboxes——要模拟真机，就得先看剩下的树。
+        const hasChild = mailboxes.some((x) => x.parentId === id && !destroyed.includes(x.id))
+        if (hasChild) {
+          notDestroyed[id] = { type: 'mailboxHasChild', description: 'Mailbox has at least one children.' }
+          continue
+        }
+        // 【实测 0.16.26】非空邮箱同样删不掉：`notDestroyed:{id:{type:"mailboxHasEmail",
+        // description:"Mailbox is not empty."}}`。mock 以前是"删邮箱顺手把信也删了"，
+        // 那等于替上游圆场：客户端据此写出的删除流程在真机上会整批失败。
+        // 用 mailboxIdsOf：mock 的信是 MockEmail，`mailboxIds` 在 `.fields` 底下。
+        // 第一版直接在顶层找，读到的永远是 undefined —— 守卫于是从不触发，
+        // 把一次真机上必被拒的删除在本地演成了成功（真机闸一跑就露馅了）。
+        const stillHasMail = emails.some((e) => mailboxIdsOf(e)[id] === true)
+        if (stillHasMail) {
+          notDestroyed[id] = { type: 'mailboxHasEmail', description: 'Mailbox is not empty.' }
+          continue
+        }
+        destroyed.push(id)
+      }
+      if (destroyed.length > 0) {
+        const gone = new Set(destroyed)
+        for (let i = mailboxes.length - 1; i >= 0; i -= 1) if (gone.has(mailboxes[i].id)) mailboxes.splice(i, 1)
+        mailboxesState = nextState()
+      }
+      return { accountId, oldState: mailboxesState, newState: mailboxesState, created, updated, notUpdated, destroyed, notCreated, notDestroyed }
     }
     case 'Email/query': {
       return queryEmails(args)
@@ -693,7 +792,7 @@ function dispatch(method: string, args: Record<string, unknown>, batch: Batch): 
       return { accountId, using: args.using ?? [], state: emailState, list, notFound }
     }
     case 'Email/changes': {
-      return { accountId, oldState: String(args.sinceState ?? emailState), newState: emailState, created: [], updated: [], destroyed: [] }
+      return changesOf(accountId, args, emailState, emails.map((e) => e.id))
     }
     case 'Email/set': {
       return setEmail(args, accountId, batch)
@@ -1231,6 +1330,8 @@ defineMock([
           if (e instanceof UnsupportedFilterError) return [method, { type: 'unsupportedFilter', description: e.filterName }, callId]
           // 【实测】ifInState 冲突同样是方法层 problem，type 就是 stateMismatch
           if (e instanceof StateMismatchError) return [method, { type: 'stateMismatch' }, callId]
+          // 【实测】sinceState 传 null 或乱填 token → 方法层 invalidArguments + description
+          if (e instanceof InvalidArgumentsError) return [method, { type: 'invalidArguments', description: e.message }, callId]
           return [method, { type: 'serverError', detail: e instanceof Error ? e.message : String(e) }, callId]
         }
       })

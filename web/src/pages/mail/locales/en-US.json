@@ -12,7 +12,9 @@
       "unknownMethod": "The mail server does not support this operation",
       "setFailed": "The mail server did not save the change",
       "other": "The action did not complete ({{reason}})",
-      "unknown": "The action did not complete"
+      "unknown": "The action did not complete",
+      "mailboxHasChild": "This folder still has subfolders",
+      "mailboxHasEmail": "This folder still has messages in it"
     },
     "menu": "Mailbox",
     "nav": {
@@ -246,6 +248,28 @@
       "summary": "{{passed}} of {{total}} checks passed",
       "empty": "No cases to run",
       "preview": "Render preview (contains hostile samples)"
+    },
+    "folders": {
+      "manage": "Manage folders",
+      "newPlaceholder": "New folder name",
+      "parent": "Place in",
+      "parentTop": "Top level",
+      "create": "Create",
+      "none": "You have no folders you created yet",
+      "renameTo": "Rename",
+      "save": "Save",
+      "deleteTitle": "Delete folder",
+      "deleteBody": "Delete “{{name}}”? The folder and the messages inside it will be removed and cannot be recovered.",
+      "deleteConfirm": "Delete",
+      "deleted": "Deleted “{{name}}” ({{n}} folder(s) and {{mails}} message(s) in total)",
+      "deletePartial": "“{{name}}” was not deleted: {{reason}}",
+      "created": "Folder “{{name}}” created",
+      "renamed": "Renamed to “{{name}}”",
+      "failed": "The action did not go through: {{reason}}",
+      "nameEmpty": "Name cannot be empty",
+      "systemNote": "Inbox, Sent, Drafts, Junk and Trash are system folders and are not managed here.",
+      "mailNotCleared": "{{n}} message(s) could not be deleted, so the folder was kept",
+      "deleteTooMany": "This folder holds too many messages (over 5000); only part was cleared, so the folder was not deleted"
     }
   }
 }
