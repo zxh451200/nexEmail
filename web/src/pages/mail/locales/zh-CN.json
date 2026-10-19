@@ -153,7 +153,7 @@
       "sentButDraftStays": "信已交给服务器发送，但这封草稿没能挪进已发送，还留在草稿箱里，可以手动删掉。",
       "draftCopyLeft": "改动存下来了，但改动前那份草稿没能删掉，草稿箱里多出一封，可以手动删掉。",
       "deliveryRejected": "{{to}} 没有收到：{{detail}}",
-      "deliveryRejectedMany": "{{count}} 个收件人没有收到，例如 {{to}}：{{detail}}",
+      "deliveryRejectedMany": "{{total}} 个收件人没有收到，例如 {{to}}：{{detail}}",
       "deliveryNoReason": "服务器没给原因",
       "sendFailed": "发送失败，请稍后重试",
       "sendFailedReason": "发送失败：{{reason}}",

@@ -497,8 +497,11 @@ export function Composer({
         const first = rejected[0]
         const detail = first.reply || t('mail.compose.deliveryNoReason')
         toast.error(
+          // 变量名不能叫 count：i18next 见到 count 就去查 `<key>_one`/`_other`，
+          // 只有裸键时英文会把缺键的原文印到屏上（框架的「设置 > 安全」那两个下拉今天就是这么坏的）。
+          // 这条本来就只在 >1 时用，复数不需要引擎判断。
           rejected.length > 1
-            ? t('mail.compose.deliveryRejectedMany', { count: rejected.length, to: first.to, detail })
+            ? t('mail.compose.deliveryRejectedMany', { total: rejected.length, to: first.to, detail })
             : t('mail.compose.deliveryRejected', { to: first.to, detail }),
         )
       }

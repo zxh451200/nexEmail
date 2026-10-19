@@ -153,7 +153,7 @@
       "sentButDraftStays": "The message was handed to the server, but this draft wasn’t moved to Sent — it’s still in Drafts, delete it if you don’t need it.",
       "draftCopyLeft": "Your changes were saved, but the copy from before the edit couldn’t be deleted, so there’s an extra draft in Drafts — delete it if you don’t need it.",
       "deliveryRejected": "{{to}} didn’t receive it: {{detail}}",
-      "deliveryRejectedMany": "{{count}} recipients didn’t receive it, for example {{to}}: {{detail}}",
+      "deliveryRejectedMany": "{{total}} recipients didn’t receive it, for example {{to}}: {{detail}}",
       "deliveryNoReason": "the server gave no reason",
       "sendFailed": "Sending failed; try again later",
       "sendFailedReason": "Sending failed: {{reason}}",

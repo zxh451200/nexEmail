@@ -158,17 +158,28 @@ export interface Identity {
   [extra: string]: unknown
 }
 
-/** RFC 8621 §4.1 Email/query/filterCondition（只列一期用到的） */
+/**
+ * RFC 8621 §4.1 Email/query/filterCondition——按**实测白名单**列。
+ *
+ * 实测（正常模式 Stalwart 0.16.26）认这些：`inMailbox` `inMailboxOtherThan` `inThread`
+ * `hasKeyword` `notKeyword` `all/some/noneInThreadHaveKeyword` `hasAttachment`
+ * `from` `to` `cc` `subject` `body` `text` `after` `before`。
+ * 不认这些，而且是方法层 `unsupportedFilter`、整条 query 没有结果（不是返回全集）：
+ * `unseen` `flagged` `attached` `isUnread` `keywords` `NOT`——所以这里**故意不声明它们**，
+ * 写错的名字只会撞到 `[extra]` 上，不会伪装成一个合法条件。
+ * 「只看未读」写 `notKeyword:"\\Seen"`，附件写 `hasAttachment`。
+ * 另外 `inThread` 对 JMAP 建出来的邮件没用（实测回复各拿新 threadId），线程分组在 ./threads.ts。
+ */
 export interface EmailFilter {
   inMailbox?: Id | null
   inMailboxOtherThan?: Id[] | null
   inThread?: Id | null
-  unseen?: boolean | null
-  flagged?: boolean | null
-  attached?: boolean | null
+  hasKeyword?: string | null
+  notKeyword?: string | null
   hasAttachment?: boolean | null
   from?: string | null
   to?: string | null
+  cc?: string | null
   subject?: string | null
   body?: string | null
   text?: string | null
