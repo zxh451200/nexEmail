@@ -222,6 +222,21 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 
 前端 `mailaccount/contract.ts` 的镜像表 + 两道 mock 必须跟字典同步，由一条三方 parity 闸守着：后端字典 ↔ 后端 Go 里在用的 key ↔ 前端镜像表，三份清单各自现取，不许手抄名单（手抄清单是第二份拷贝，少抄一项就变假闸，本项目已经为此红过一次）。
 
+## 写入结果的判定口径（所有界面写操作共用一套）
+
+JMAP 的 set 方法**"调用成功"不等于"对象写成功"**：失败躺在 `notCreated` / `notUpdated` / `notDestroyed` 里，HTTP 与 methodResponses 照旧是 ok。更阴的是上游还会**静默忽略**——回 ok、成功键为空、失败键也为空，一封都没动（数据面实测过同款）。所以界面侧只认**证据**：
+
+| 操作 | 算成功的证据 | 缺证据的说法 |
+| --- | --- | --- |
+| create | `created[<别名>]` 里拿得到 id（值是对象或字符串都可） | `jmap/missing-created-entry` |
+| update（改关键字/已读/移动） | `updated` 里**有这个 id**（值 null 也算，判键不判真值） | `jmap/missing-updated-entry` |
+| destroy（删邮件/删邮箱） | `destroyed` **包含这个 id**；同时出现在 `notDestroyed` 里按失败算 | `jmap/missing-destroyed-entry` |
+
+- **批量写逐 id 判**。「首封成功就整批成功」是错的：部分成功是正常形态，把部分成功报成全成功不是。
+- 判定只有四个出口，别在页面里另写一套：`keywords.ts` 的 `createdIdOf` / `setWriteFailed` / `failedUpdateIds` / `destroyOutcome`。闸在 `keywords.test.ts`（每条都有负控制）。
+- **草稿允许没有收件人**（JMAP 草稿本来就不要求），「必须有收件人」只对**发送**成立；两条路径共用组装函数时必须显式区分，否则自动保存永远失败。
+- **mock 必须照这套演**：它曾经恒回 `updated:{}`、也曾把"非空邮箱删不掉"的守卫写在错的层级。两处都不是靠读代码发现的，是靠真机闸和负控制。同理，`*\/changes` 的 `sinceState` 首帧与 `created` 字段名也各有一次这样的教训（见上文实测表）。
+
 ## 双轨凭据与审计边界（必须让使用方知道）
 
 - **webmail 路径**：受 NexAdmin 的 RBAC、限流（`mail-proxy` 按用户 240 次/分钟）与操作日志管辖。会话文档下发前会再洗一遍：三个端点钉成同源相对路径，`eventSourceUrl/webSocketUrl/authenticationUrl/refreshUrl` 摘掉，`urn:stalwart:*` 私有能力不下发，文档里任何绝对 http(s) 地址一律收敛成 path+query（实测 capabilities 与 publicUrls 里藏着 Stalwart 自己配置的主机名）。`PushSubscription/set` 显式拒绝——它会让**上游**去访问请求里给的任意 URL，代理不该提供这个跳板。
