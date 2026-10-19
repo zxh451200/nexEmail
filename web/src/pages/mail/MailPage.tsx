@@ -57,6 +57,7 @@ import {
 } from './jmap'
 import { changesFound } from './changes'
 import { failedUpdateIds } from './keywords'
+import { subtreeScopeIds } from './folders'
 import { probeTokenFrom, searchIndexVerdict } from './searchprobe'
 import type { ThreadEmailInput, ThreadRow } from './threads'
 import { buildThreadTrees, threadRows } from './threads'
@@ -255,6 +256,27 @@ export default function MailPage() {
     return cond
   }, [mailboxId, filters])
 
+  // 「连同子文件夹一起看」：inMailbox 只认单值，所以这个视图 = 每个邮箱一条查询再合并。
+  // 范围有上限（subtreeScopeIds 的 capped），超了就不给这个视图，绝不悄悄只合并前几个。
+  const [includeSub, setIncludeSub] = useState(false)
+  const scope = useMemo(
+    () => (mailboxId ? subtreeScopeIds(mailboxes, mailboxId) : { ids: [] as Id[], capped: false }),
+    [mailboxes, mailboxId],
+  )
+  const hasChildren = scope.ids.length > 1 && !scope.capped
+  const subEnabled = includeSub && hasChildren
+  // 同一批筛选条件去掉 inMailbox，逐个邮箱发查询时再补上
+  const baseCondition = useMemo(() => {
+    if (!filterCondition) return null
+    const rest: Record<string, unknown> = { ...filterCondition }
+    delete rest.inMailbox
+    return rest
+  }, [filterCondition])
+  useEffect(() => {
+    // 换文件夹/换账号就别把上一次的子树开关带过去
+    setIncludeSub(false)
+  }, [mailboxId, accountId])
+
   // 搜索索引的活体探针：本机实测过"对确实匹配的值返回空且不报错"的服务器。
   // 结果为空时，拿当前文件夹里真实存在的一封邮件、用它的主题词再问一次；搜不到就说明
   // 索引不可用——这时必须说出来，不能让界面把服务器故障显示成"没有匹配"。
@@ -287,7 +309,43 @@ export default function MailPage() {
       }),
   })
 
-  const emails = useMemo(() => listQ.data ?? [], [listQ.data])
+  /**
+   * 子树视图的数据：每个邮箱各查一页（limit 覆盖到当前页需要的条数），合并去重后按时间排序再切页。
+   * 排序用客户端做——上游没有"跨多个邮箱按时间"的查询；total 是各邮箱 total 之和
+   * （未读筛选等条件已带上），同一封邮件同时在多个邮箱里时会略偏大，界面上不承诺绝对精确。
+   */
+  const subtreeQ = useQuery({
+    queryKey: ['mail', 'subtree', accountId, mailboxId, scope.ids, baseCondition, page],
+    enabled: !!accountId && subEnabled,
+    queryFn: async () => {
+      const per = await Promise.all(
+        scope.ids.map((id) =>
+          queryEmails(
+            accountId!,
+            { ...(baseCondition ?? {}), inMailbox: id },
+            { position: 0, limit: page * PAGE_SIZE },
+            { collapseThreads: false },
+          ),
+        ),
+      )
+      const ids = [...new Set(per.flatMap((r) => r.ids))]
+      const total = per.reduce((n, r) => n + r.total, 0)
+      const list = ids.length
+        ? await getEmails(accountId!, ids, { properties: EMAIL_LIST_PROPERTIES, fetchBodyValues: false })
+        : []
+      const timeOf = (e: Email) => {
+        const t = Date.parse(e.receivedAt ?? e.sentAt ?? '')
+        return Number.isNaN(t) ? 0 : t
+      }
+      list.sort((a, b) => timeOf(b) - timeOf(a))
+      return { emails: list.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), total }
+    },
+  })
+
+  const emails = useMemo(
+    () => (subEnabled ? (subtreeQ.data?.emails ?? []) : (listQ.data ?? [])),
+    [subEnabled, subtreeQ.data, listQ.data],
+  )
 
   // 线程树：Thread/get 只给扁平 id，父子关系在这里按 references/inReplyTo 自己建
   const threadIds = useMemo(
@@ -743,6 +801,9 @@ export default function MailPage() {
   const chips: Array<{ key: string; label: string; on: boolean; toggle: () => void }> = [
     { key: 'unread', label: t('mail.filter.unread'), on: filters.unreadOnly, toggle: () => { setFilters((f) => ({ ...f, unreadOnly: !f.unreadOnly })); setPage(1) } },
     { key: 'attach', label: t('mail.filter.attachment'), on: filters.hasAttachment, toggle: () => { setFilters((f) => ({ ...f, hasAttachment: !f.hasAttachment })); setPage(1) } },
+    ...(hasChildren
+      ? [{ key: 'subtree', label: t('mail.filter.subtree'), on: includeSub, toggle: () => { setIncludeSub((v) => !v); setPage(1) } }]
+      : []),
   ]
 
   const listNode = (
@@ -824,11 +885,11 @@ export default function MailPage() {
         columns={columns}
         data={rows}
         rowKey={(r) => r.primaryEmailId}
-        loading={queryQ.isFetching || listQ.isFetching}
+        loading={queryQ.isFetching || listQ.isFetching || (subEnabled && subtreeQ.isFetching)}
         pagination={{
           page,
           pageSize: PAGE_SIZE,
-          total: queryQ.data?.total ?? 0,
+          total: subEnabled ? (subtreeQ.data?.total ?? 0) : (queryQ.data?.total ?? 0),
           onChange: (p) => {
             setPage(p)
             setSelected([])

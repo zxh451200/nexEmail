@@ -176,6 +176,14 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 **mock 模式下已经点过的（2026-10-19，Playwright + 真 DOM 事件驱动）**：新建顶层夹、按父级下拉建子夹（列表出现 `父 / 子`、侧栏按 `parentId` 缩进 16px）、改名（toast「已改名为…」）、删除有子级的父夹（确认框 → 一轮一层删干净、侧栏同步消失）。这一轮**顺带抓出 mock 自己的一个契约洞**：`Mailbox/set` 的 `update` 分支恒回 `updated:{}`，于是客户端按"成功键里有没有我改的那个 id"判定时把一次**真的改名**读成 `jmap/missing-updated-entry` —— 判定口径没错，是第二份契约漏了键，已补（`updated[id] = null`）。
 同一套驱动也给轮询修复做了**负控制**：把 `changesArgs` 改回发 `sinceState:null`，页面立刻弹「邮件同步中断，已改为重新加载完整列表」；修复版则是第一帧 `hasKey=false`、后续帧带 `"s1"/"s2"` 真 state、无提示。也就是说这两条浏览器结论不是空跑出来的。
 
+### 二期：含子文件夹视图（2026-10-20 落地）
+
+- 起因：`inMailbox` **只认单值**（给数组是整批 400），上游不替你做递归，所以「连同子文件夹一起看」只能一个邮箱发一条查询。
+- 做法：`folders.ts` 的 `subtreeScopeIds` 给出「自己 + 后代」的范围（**上限 20 个邮箱**，超出就**不提供这个视图**，绝不悄悄只合并前几个）；打开后对范围内每个邮箱各查一页（`limit = page × 每页条数`），合并去重、客户端按 `receivedAt` 排序再切页。
+- 诚实边界：分页的 `total` 是各邮箱 total 之和——同一封邮件若同时在多个被选中的邮箱里会略偏大，界面不承诺绝对精确；排序与分页都在客户端，深分页时每条查询的 limit 会随页码变大（上限受页大小与页码约束）。
+- 只在当前文件夹**确有子文件夹**时显示「含子文件夹」开关；换文件夹/换账号自动关掉。
+- 闸：`folders.test.ts` 的 `subtreeScopeIds`（范围/上限/旁支）；浏览器验证看的是**线上载荷**——打开开关后确实对 `mb-inbox`、`mb-projects`、新建子夹各发了一条 `Email/query`，关闭后恢复单条。
+
 ### 二期：搜索（已落地部分 + 一条自我诊断）
 
 - 现有搜索走 `Email/query.filter.text`（白名单内），高级筛选复用同一组条件：`from` / `after` / `before` / `notKeyword:\Seen` / `hasAttachment`；摘要用服务器返回的 `preview`。

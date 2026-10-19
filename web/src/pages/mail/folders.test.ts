@@ -7,6 +7,7 @@ import {
   doomedMailboxIds,
   folderLabel,
   normalizeMailboxName,
+  subtreeScopeIds,
 } from './folders.ts'
 
 // 一棵三层树：r ─ a ─ a1，r ─ b，还有与目标无关的 c
@@ -82,4 +83,14 @@ test('normalizeMailboxName 只挡空白与压空格，不加没测过的规则',
   // 上游对长度/斜杠/重名都没给过承诺，这里不许自己发明限制
   assert.equal(normalizeMailboxName('a/b'), 'a/b')
   assert.equal(normalizeMailboxName('x'.repeat(300))?.length, 300)
+})
+
+test('subtreeScopeIds：自己 + 后代；超过上限时明确 capped，绝不悄悄截断', () => {
+  assert.deepEqual(subtreeScopeIds(TREE, 'r'), { ids: ['r', 'a1', 'a', 'b'], capped: false })
+  assert.deepEqual(subtreeScopeIds(TREE, 'a'), { ids: ['a', 'a1'], capped: false })
+  assert.deepEqual(subtreeScopeIds(TREE, 'c'), { ids: ['c'], capped: false })
+  const capped = subtreeScopeIds(TREE, 'r', 2)
+  assert.equal(capped.capped, true)
+  assert.equal(capped.ids.length, 2)
+  assert.equal(subtreeScopeIds(TREE, 'r').ids.includes('c'), false, '旁支不该进范围')
 })

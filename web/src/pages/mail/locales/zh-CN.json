@@ -67,7 +67,8 @@
     },
     "filter": {
       "unread": "只看未读",
-      "attachment": "带附件"
+      "attachment": "带附件",
+      "subtree": "含子文件夹"
     },
     "action": {
       "compose": "写邮件",

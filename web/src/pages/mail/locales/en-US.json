@@ -67,7 +67,8 @@
     },
     "filter": {
       "unread": "Unread only",
-      "attachment": "Has attachment"
+      "attachment": "Has attachment",
+      "subtree": "Include subfolders"
     },
     "action": {
       "compose": "Compose",

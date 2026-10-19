@@ -67,6 +67,24 @@ export function destroyRounds<T extends FolderNode>(all: T[], id: string): strin
 }
 
 /**
+ * 「连同子文件夹一起看」的作用范围：自己 + 后代。
+ *
+ * `inMailbox` 只认单值，所以这个视图只能一个邮箱发一条查询再在客户端合并——
+ * 因此范围必须有上限：超过 cap 个邮箱时**不给这个视图**（返回 capped），
+ * 而不是悄悄只合并前 N 个、让用户以为看全了。
+ */
+export function subtreeScopeIds<T extends FolderNode>(
+  all: T[],
+  id: string,
+  cap = 20,
+): { ids: string[]; capped: boolean } {
+  const kids = descendantsOf(all, id).map((x) => x.id)
+  const allIds = [id, ...kids]
+  if (allIds.length > cap) return { ids: allIds.slice(0, cap), capped: true }
+  return { ids: allIds, capped: false }
+}
+
+/**
  * 删一个文件夹时，会被牵连的全部邮箱 id（自己 + 后代，**后序**：最里的在前）。
  * 用来先把里面的邮件清掉——实测上游不允许删非空邮箱（`mailboxHasEmail`）。
  */
