@@ -36,7 +36,9 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 - `x:Role/set` 的 `roleIds:{"<主体id>":true}` **写得进去也读得回来**，但成员照样 `forbidden`——角色成员不是管理面的授权入口。
 - `x:Principal/*`、`x:Group/*` 是 `unknownMethod`；`x:ApiKey` create 一律 notFound；`stalwart.exe` 只有 `-c/-e/-i/-o`，没有建管理员的命令行。
 
-对部署方就是一句话：**先在那台 Stalwart 上完成一次正常的 web 安装（bootstrap），用安装时创建的管理员邮箱填 `NEXADMIN_MAIL_ADMIN_USER/PASSWORD`**；把 recovery mode 播种的实例当生产实例用，等于交付一个开不出邮箱的系统。本机就只有这种实例，所以「后端管理面 → 上游」与「浏览器 → 代理 → 上游」整条链路仍未跑过真机；数据面那半的载荷已由 `web/src/pages/mail/stalwart-shapes.test.ts` 直接打真实例验过。
+对部署方是一句话：**生产那台 Stalwart 必须完成过正常的 web 安装（bootstrap）**，`NEXADMIN_MAIL_ADMIN_USER/PASSWORD` 填安装时创建的管理员；把 recovery 播种的实例当生产实例交出去，等于交付一个开不出邮箱的系统。
+**但这是生产配置要求，不是验证限制**（2026-10-19 更正我自己写早的一条结论）：把 `NEXADMIN_MAIL_URL` 指到 recovery 端口、管理凭据填 recovery 管理员，**后端管理面这条链完整跑得通**——同一台 scratch 实例上实测走完「向导初始化 → 建域 `e2e.test` → 建邮箱行 → `POST /mailaccounts/:id/provision` 返回 `provisioned:true`（回读 `stalwartAccountId=e`、`stalwartDomainId=c`、`lastSyncAt` 有值）→ `POST .../passwords` 拿到一次性口令」，全程 200；随后 `GET /mail/accounts`、`GET /mail/session` 都正常，session 的 `apiUrl=/api/v1/mail/jmap`、`downloadUrl=/api/v1/mail/blob/{accountId}/{blobId}?type={type}&name={name}`，客户端的 `firstUsableAccount` + `accountIdFromSession` 在真实回包上挑出 `accountId="e"`。
+所以真机上**只剩一处空白**：React 层对着真代理点一遍（本机浏览器连接器只能导航、`evaluate_script` 一直超时，同一晚第二次；mock 模式下阅读区/回复/发送那三条通路已经点过）。别再把它当成"开通流程没验过"。
 顺带记两条这次**验到**的行为：上游 401 会被代理成 503，消息里只有方法名与原因、不含凭据；给没开通的账号发口令是 409（不是静默成功）。
 
 ## 上游实测事实（本地 Stalwart 0.16.26 社区版，2026-10-17，Windows 单机 + RocksDB）
