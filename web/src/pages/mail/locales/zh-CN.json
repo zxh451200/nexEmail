@@ -55,13 +55,15 @@
       "failed": "邮箱数据读取失败，请点「刷新」重试；如果一直失败请联系管理员。",
       "noSubject": "（无主题）",
       "unknownSender": "未知发件人",
-      "unknownRecipient": "未填写"
+      "unknownRecipient": "未填写",
+      "emptySearch": "没有匹配「{{keyword}}」的邮件"
     },
     "search": {
       "keyword": "搜索主题或正文",
       "sender": "按发件人筛选",
       "after": "起始日期",
-      "before": "截止日期"
+      "before": "截止日期",
+      "indexSuspect": "这台服务器没有为已有邮件返回搜索结果，搜索索引可能尚未建好——所以这里显示\"没有匹配\"并不代表邮件不存在。清空搜索可继续浏览，或联系管理员重建索引。"
     },
     "filter": {
       "unread": "只看未读",

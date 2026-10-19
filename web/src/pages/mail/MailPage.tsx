@@ -57,6 +57,7 @@ import {
 } from './jmap'
 import { changesFound } from './changes'
 import { failedUpdateIds } from './keywords'
+import { probeTokenFrom, searchIndexVerdict } from './searchprobe'
 import type { ThreadEmailInput, ThreadRow } from './threads'
 import { buildThreadTrees, threadRows } from './threads'
 import ReaderView from './ReaderView'
@@ -254,6 +255,13 @@ export default function MailPage() {
     return cond
   }, [mailboxId, filters])
 
+  // 搜索索引的活体探针：本机实测过"对确实匹配的值返回空且不报错"的服务器。
+  // 结果为空时，拿当前文件夹里真实存在的一封邮件、用它的主题词再问一次；搜不到就说明
+  // 索引不可用——这时必须说出来，不能让界面把服务器故障显示成"没有匹配"。
+  // 每个 (账号, 文件夹) 只探一次；探针本身失败不打扰用户（它只是诊断）。
+  const [searchSuspect, setSearchSuspect] = useState(false)
+  const probedRef = useRef(new Set<string>())
+
   const queryQ = useQuery({
     queryKey: ['mail', 'query', accountId, mailboxId, filters, page],
     enabled: !!accountId && !!filterCondition,
@@ -315,6 +323,35 @@ export default function MailPage() {
 
   const emailById = useMemo(() => new Map(emails.map((e) => [e.id, e])), [emails])
   const openEmail = openEmailId ? emailById.get(openEmailId) ?? null : null
+
+  useEffect(() => {
+    if (!accountId || !mailboxId) return
+    const kw = filters.keyword.trim()
+    if (!kw || searchSuspect || !queryQ.isSuccess) return
+    if ((queryQ.data?.ids.length ?? 0) > 0) return // 有结果就不用证明什么
+    const key = `${accountId}:${mailboxId}`
+    if (probedRef.current.has(key)) return
+    probedRef.current.add(key)
+    let alive = true
+    void (async () => {
+      try {
+        const any = await queryEmails(accountId, { inMailbox: mailboxId }, { position: 0, limit: 1 }, { collapseThreads: false })
+        const id = any.ids[0]
+        if (!id) return // 文件夹本身是空的：证明不了索引好坏
+        const [probe] = await getEmails(accountId, [id], { properties: ['id', 'subject'], fetchBodyValues: false })
+        const token = probeTokenFrom(probe?.subject)
+        if (!token) return
+        const hit = await queryEmails(accountId, { inMailbox: mailboxId, text: token }, { position: 0, limit: 1 }, { collapseThreads: false })
+        if (!alive) return
+        if (searchIndexVerdict({ folderHasMail: true, token, hits: hit.ids.length }) === 'broken') setSearchSuspect(true)
+      } catch {
+        // 诊断失败就当作没有结论，不做任何提示
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [accountId, mailboxId, filters.keyword, queryQ.isSuccess, queryQ.data, searchSuspect])
 
   const readQ = useQuery({
     queryKey: ['mail', 'email', accountId, openEmailId],
@@ -395,6 +432,8 @@ export default function MailPage() {
         setSelected([])
         setOpenEmailId(null)
         setPage(1)
+        setSearchSuspect(false)
+        probedRef.current.clear()
       }
     }
     let alive = true
@@ -776,6 +815,11 @@ export default function MailPage() {
         </Button>
       </div>
 
+      {searchSuspect && filters.keyword.trim() ? (
+        <p role="status" className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
+          {t('mail.search.indexSuspect')}
+        </p>
+      ) : null}
       <DataTable
         columns={columns}
         data={rows}
@@ -802,7 +846,9 @@ export default function MailPage() {
             : queryQ.isError
               ? dataPlaneFailureText(queryQ.error as DataPlaneErrorLike | null, t)
               : accountId
-                ? t('mail.list.empty')
+                ? filters.keyword.trim()
+                  ? t('mail.list.emptySearch', { keyword: filters.keyword.trim() })
+                  : t('mail.list.empty')
                 : t('mail.list.noAccount')
         }
         batchActions={(ids) => (

@@ -55,13 +55,15 @@
       "failed": "Failed to load mail data. Press Refresh to retry; if it keeps failing, contact an administrator.",
       "noSubject": "(no subject)",
       "unknownSender": "Unknown sender",
-      "unknownRecipient": "Not filled in"
+      "unknownRecipient": "Not filled in",
+      "emptySearch": "No messages match “{{keyword}}”"
     },
     "search": {
       "keyword": "Search subject or body",
       "sender": "Filter by sender",
       "after": "From date",
-      "before": "To date"
+      "before": "To date",
+      "indexSuspect": "This server returned no hits even for messages that definitely exist, so the search index may not be ready. \"No matches\" here does not mean the message is absent. Clear the search to keep browsing, or ask your administrator to rebuild the index."
     },
     "filter": {
       "unread": "Unread only",

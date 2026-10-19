@@ -176,6 +176,13 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 **mock 模式下已经点过的（2026-10-19，Playwright + 真 DOM 事件驱动）**：新建顶层夹、按父级下拉建子夹（列表出现 `父 / 子`、侧栏按 `parentId` 缩进 16px）、改名（toast「已改名为…」）、删除有子级的父夹（确认框 → 一轮一层删干净、侧栏同步消失）。这一轮**顺带抓出 mock 自己的一个契约洞**：`Mailbox/set` 的 `update` 分支恒回 `updated:{}`，于是客户端按"成功键里有没有我改的那个 id"判定时把一次**真的改名**读成 `jmap/missing-updated-entry` —— 判定口径没错，是第二份契约漏了键，已补（`updated[id] = null`）。
 同一套驱动也给轮询修复做了**负控制**：把 `changesArgs` 改回发 `sinceState:null`，页面立刻弹「邮件同步中断，已改为重新加载完整列表」；修复版则是第一帧 `hasKey=false`、后续帧带 `"s1"/"s2"` 真 state、无提示。也就是说这两条浏览器结论不是空跑出来的。
 
+### 二期：搜索（已落地部分 + 一条自我诊断）
+
+- 现有搜索走 `Email/query.filter.text`（白名单内），高级筛选复用同一组条件：`from` / `after` / `before` / `notKeyword:\Seen` / `hasAttachment`；摘要用服务器返回的 `preview`。
+- **结果为空时不要直接说"没有匹配"**：本机实测过一台 Stalwart 对确实匹配的值回空 `ids` 且零错误（假阴性），这和"真没有邮件"长得一模一样。所以客户端在"搜索无结果且文件夹非空"时做一次**活体探针**：取本文件夹里真实存在的一封邮件，用其主题里最长的字母词再搜一次；搜不到才提示「这台服务器的搜索索引可能尚未建好」。每个 (账号, 文件夹) 只探一次，探针失败不打扰用户。
+- 纯逻辑在 `web/src/pages/mail/searchprobe.ts`（`probeTokenFrom` / `searchIndexVerdict`），闸在 `searchprobe.test.ts`；浏览器负控制：把 mock 的全文搜索改成恒空，提示条立刻出现，恢复后消失。
+- 仍欠：**在正常模式实例上确认命中语义**（见上文的"还没验到的"），以及命中词高亮（需要服务器给出命中位置，当前协议不提供，只能客户端在 `preview` 里找子串，属于体验增强）。
+
 ## 目录同步（走管理面对象，不再走 SCIM）
 
 **SCIM 实测是企业版专属**：本地 0.16.26 社区版上 `GET /scim/v2/Users` 就返回 403 `SCIM provisioning is only available in the Enterprise edition`（写操作根本没机会走到），域对象上还带 `allowScimProvisioning:false`。所以目录同步**不能**依赖 SCIM，现在改成直接操作管理面对象（`x:Account` 的 `credentials`）：
