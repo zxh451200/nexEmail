@@ -256,7 +256,9 @@ func (s *Service) pushAliases(ctx context.Context, m *Mailaccount, list []string
 		// 别名这条路上没有做过 safeText 打码，把它改成回显就是在没有打码保证的前提下
 		// 扩大上游文本的外泄面（Stalwart 的错误串可能带配置片段）。
 		// 要改成回显，先让这里也走 safeText 再说。
-		return response.Unavailable("error.unavailable").Wrap(err)
+		// Wrap 的东西会顺框架的 c.Errors 进请求日志与 sys_oper_log，所以这里必须给打码后的文本；
+		// redacted 保留错误链，errors.Is 判定不受影响。
+		return response.Unavailable("error.unavailable").Wrap(s.redacted(err))
 	}
 	return nil
 }

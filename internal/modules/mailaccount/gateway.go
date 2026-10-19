@@ -167,6 +167,25 @@ func safeText(err error, secrets ...string) string {
 	return clipText(redactSecrets(err.Error(), list...))
 }
 
+// redactedError 对外文本已打码，但保留错误链（errors.Is / As 照常工作）。
+// 用在"错误要顺着框架的 c.Errors 进请求日志与操作日志"的路径上：
+// 直接 Wrap 上游原文会把 detail（可能带凭据形态）写进两张日志表。
+type redactedError struct {
+	msg   string
+	cause error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.cause }
+
+// redacted 是错误出门前的最后一道：文本走 safeText（唯一的打码实现），链不断。
+func (s *Service) redacted(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &redactedError{msg: safeText(err, s.guardSecrets()...), cause: err}
+}
+
 // safeDetail 生成 mail_sync_log.detail（后台可读的表）。它是 safeText 的台账别名——
 // 保留这个名字是为了让「台账」与「响应」两条路在代码里都指回同一个打码实现。
 func safeDetail(err error, secrets ...string) string { return safeText(err, secrets...) }

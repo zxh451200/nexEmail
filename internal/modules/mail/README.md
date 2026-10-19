@@ -232,7 +232,7 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 - **单附件上限由代理下发**（`GET /mail/session` 的 `maxAttachmentBytes`，值来自后台 `mail.max_attachment_mb`，默认 25MB），撰写框据此**在上传之前**就拦下超限文件，附件条旁边也写明上限。这与上游的 `maxSizeUpload` 不是一回事：真正卡住人的是这个代理，让人传完 40MB 才收到拒绝等于白跑一趟。上限没下发时前端**不许自己编一个数**，照旧交给代理拒；边界是「等于上限放行」，前端不许比代理更严（`exceedsAttachmentLimit` 两条都断言了）。
 - `POST /mailaccounts/:id/passwords`（写回并回显一次性明文）**故意不挂操作日志中间件**：`modules/log` 会把响应体原样存进操作日志，而这条响应含明文。留痕改由 `mail_sync_log`（只记 id，不记口令）。
 - **二因子只能落在 Stalwart 侧（TOTP）**。NexAdmin 框架当前**没有** MFA/TOTP 实现，不要假设后台这一侧能挡。
-- **上游错误原文（`detail`）的出口只有一个**：业务层的 `gateway.upstreamErr` / `safeText` 负责按本轮经手的明文口令打码，打码后的文本才进响应、`mail_sync_log.detail` 与日志。`internal/mail/stalwart` 的调用失败日志**只记状态码/方法名/标题**，不记 `detail`——它会回显本轮提交的 credentials。**已知残余**：`alias.go` 的 `Wrap(err)` 与 `maildomain` 的 DNS 读取失败仍会把上游原文带进框架日志（这两处手工保证过不进响应体）；排查时不要把请求/响应 body 贴进工单或聊天，里面可能有草稿正文与凭据形态的字符串。
+- **上游错误原文（`detail`）的出口只有一个**：业务层的 `gateway.upstreamErr` / `safeText` 负责按本轮经手的明文口令打码，打码后的文本才进响应、`mail_sync_log.detail` 与日志。`internal/mail/stalwart` 的调用失败日志**只记状态码/方法名/标题**，不记 `detail`——它会回显本轮提交的 credentials。别名推送那条 `Wrap` 走 `Service.redacted`（文本已打码、错误链保留），因为框架的 `core/middleware` 与 `modules/log` 都会把 `c.Errors.String()` 落盘。**已知残余**：`maildomain` 的 DNS 读取失败仍会把上游原文写进日志（该请求不含凭据，但排查时仍按敏感处理）；排查时不要把请求/响应 body 贴进工单或聊天，里面可能有草稿正文与凭据形态的字符串。
 
 ## 配额（只是本地台账）
 
