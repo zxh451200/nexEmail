@@ -165,7 +165,12 @@
       "noDraftsMailbox": "这个账号没有草稿箱，先让管理员建一个再保存草稿",
       "quoteIncluded": "引用会随这封一起发出",
       "quoteExcluded": "引用已去掉，不会发出去",
-      "addQuoteBack": "重新带上引用"
+      "addQuoteBack": "重新带上引用",
+      "attachUploading": "还有 {{n}} 个附件在上传，等传完再发",
+      "attachFailed": "有 {{n}} 个附件没传成功，先删掉或重试再发",
+      "closeUnsavedTitle": "内容还没存进草稿箱",
+      "closeUnsavedBody": "刚才保存失败了。现在关闭会丢失这次编辑，确定关闭吗？",
+      "closeUnsavedConfirm": "仍然关闭"
     },
     "ooo": {
       "title": "外出自动回复",

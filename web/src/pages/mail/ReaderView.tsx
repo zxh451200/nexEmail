@@ -306,6 +306,10 @@ export function ReaderView({
             {t('mail.reader.bodyFailed')}
           </p>
         ) : null}
+        {/* 只有真的取到正文（isSuccess）才让渲染器说话：
+            加载中/失败时 text 是空的，渲染器会补一句"这封邮件没有正文"，
+            与上面那条"取正文失败"自相矛盾，等于把服务器问题说成邮件本身没内容。 */}
+        {bodyQ.isSuccess ? (
         <MailHtmlView
           html={body.html}
           text={body.text}
@@ -313,6 +317,7 @@ export function ReaderView({
           resolveCid={resolveCid}
           title={email.subject || t('mail.reader.htmlTitle')}
         />
+        ) : null}
 
         {attachments.length > 0 ? (
           <section className="mt-4" aria-label={t('mail.reader.attachments')}>

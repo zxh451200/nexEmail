@@ -354,6 +354,23 @@ export function setWriteFailed(
   return { failed: false }
 }
 
+/**
+ * update 类写操作里，**哪几个 id 没有写入证据**。
+ *
+ * 判据只有一条：id 出现在 `updated` 里才算改到（值 null 也算，判键不判真值）；
+ * 在 `notUpdated` 里、或者两边都没有的，一律算失败。
+ *
+ * 之前线上写的是"看 notUpdated 是不是空、以及拿**第一个** id 试一下"——
+ * 于是只要首封成功，同批里被上游静默丢掉的其余邮件全被报成"已移动"。
+ * 批量写必须逐 id 判：部分成功是正常形态，把部分成功报成全成功不是。
+ */
+export function failedUpdateIds(res: SetLike, requested: string[]): string[] {
+  if (requested.length === 0) return []
+  const nu = res.notUpdated ?? {}
+  const updated = new Set(Object.keys(res.updated ?? {}))
+  return requested.filter((id) => Object.prototype.hasOwnProperty.call(nu, id) || !updated.has(id))
+}
+
 export interface DestroyLike {
   destroyed?: unknown
   notDestroyed?: Record<string, unknown> | null

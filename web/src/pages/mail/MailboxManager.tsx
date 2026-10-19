@@ -67,7 +67,8 @@ export default function MailboxManager({
       }
       const out = await createMailbox(accountId, { name, parentId: newParent || null, sortOrder: (mailboxes.length + 1) * 10 })
       if (!out.ok || !out.id) {
-        toast.error(t('mail.folders.failed', { reason: out.reason ?? 'jmap/created-id-missing' }))
+        const why = out.reason ?? 'jmap/created-id-missing'
+        toast.error(t('mail.folders.failed', { reason: t(reasonKey(why), { reason: why }) }))
         return
       }
       setNewName('')
@@ -84,7 +85,8 @@ export default function MailboxManager({
       }
       const out = await renameMailbox(accountId, mb.id, name)
       if (!out.ok) {
-        toast.error(t('mail.folders.failed', { reason: out.reason ?? 'notUpdated' }))
+        const why = out.reason ?? 'notUpdated'
+        toast.error(t('mail.folders.failed', { reason: t(reasonKey(why), { reason: why }) }))
         return
       }
       setEditingId(null)

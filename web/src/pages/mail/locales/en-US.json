@@ -165,7 +165,12 @@
       "noDraftsMailbox": "This account has no Drafts mailbox; ask an administrator to create one before saving drafts",
       "quoteIncluded": "The quote will be sent with this message",
       "quoteExcluded": "Quote removed; it will not be sent",
-      "addQuoteBack": "Quote it again"
+      "addQuoteBack": "Quote it again",
+      "attachUploading": "{{n}} attachment(s) are still uploading — wait for them before sending",
+      "attachFailed": "{{n}} attachment(s) failed to upload — remove or retry them before sending",
+      "closeUnsavedTitle": "Not saved to Drafts",
+      "closeUnsavedBody": "The last save failed. Closing now will discard this edit. Close anyway?",
+      "closeUnsavedConfirm": "Close anyway"
     },
     "ooo": {
       "title": "Out-of-office reply",

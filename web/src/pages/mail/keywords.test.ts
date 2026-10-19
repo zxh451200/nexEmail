@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { applyKeywords, createdIdOf, dataPlaneFailureText, destroyOutcome, deliverySummary, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, REASON_KEYS, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome, type DataPlaneErrorLike } from './keywords.ts'
+import { applyKeywords, createdIdOf, dataPlaneFailureText, destroyOutcome, failedUpdateIds, deliverySummary, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, REASON_KEYS, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome, type DataPlaneErrorLike } from './keywords.ts'
 
 const idt = (k: string) => k
 
@@ -486,4 +486,27 @@ test('destroyOutcome：同一 id 既在 destroyed 又在 notDestroyed —— 按
   const out = destroyOutcome({ destroyed: ['a'], notDestroyed: { a: 'forbidden' } }, ['a'])
   assert.deepEqual(out.destroyed, [])
   assert.deepEqual(out.failed, [{ id: 'a', reason: 'forbidden' }])
+})
+
+/* ------------------------------------------------------------------ */
+/* update 的逐 id 证据：批量写不许把部分成功报成全成功                    */
+/* ------------------------------------------------------------------ */
+
+test('failedUpdateIds：全都出现在 updated 里（值 null）才算都成功', () => {
+  assert.deepEqual(failedUpdateIds({ updated: { a: null, b: null } }, ['a', 'b']), [])
+})
+
+test('failedUpdateIds：被上游静默丢掉的那些必须算失败（不能只看首封）', () => {
+  // 这是旧写法的漏洞：拿 requested[0] 试一下就算整批通过
+  assert.deepEqual(failedUpdateIds({ updated: { a: null } }, ['a', 'b']), ['b'])
+  assert.deepEqual(failedUpdateIds({ updated: {} }, ['a', 'b']), ['a', 'b'])
+})
+
+test('failedUpdateIds：notUpdated 里的按失败算，无关的 notUpdated 键不会误伤', () => {
+  assert.deepEqual(failedUpdateIds({ updated: { a: null }, notUpdated: { b: { type: 'invalidProperties' } } }, ['a', 'b']), ['b'])
+  assert.deepEqual(failedUpdateIds({ updated: { a: null, b: null }, notUpdated: { other: 'x' } }, ['a', 'b']), [])
+})
+
+test('failedUpdateIds：空请求不做任何推断', () => {
+  assert.deepEqual(failedUpdateIds({}, []), [])
 })

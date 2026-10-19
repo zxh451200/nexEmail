@@ -188,7 +188,11 @@ export default function DomainCheckPage() {
                         name="mail-check-domain"
                         value={d.id}
                         checked={active}
-                        onChange={() => setDomainId(d.id)}
+                        onChange={() => {
+                          setDomainId(d.id)
+                          // 旧结果只属于旧域名：不清掉的话，切过去看到的还是上一个域的体检结论
+                          setResult(null)
+                        }}
                         className="size-5 shrink-0 accent-primary"
                       />
                       <span className="num min-w-0 break-all">{d.domain}</span>

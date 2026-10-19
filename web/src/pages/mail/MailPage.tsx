@@ -58,6 +58,7 @@ import {
   type SetResponseLike,
 } from './jmap'
 import { changesFound } from './changes'
+import { failedUpdateIds } from './keywords'
 import type { ThreadEmailInput, ThreadRow } from './threads'
 import { buildThreadTrees, threadRows } from './threads'
 import ReaderView from './ReaderView'
@@ -84,53 +85,6 @@ const PAGE_SIZE = 30
  */
 const LIST_SNIPPET_CHARS = 120
 
-/**
- * 移动里到底有哪几封没落进去。
- *
- * 现在移动只走 `Email/set.update.mailboxIds`（实测 `Mailbox/set` 的三条路全废），
- * 所以主形状是扁平的：顶层键 = 邮件 id。两层形状（顶层键 = 邮箱 id，邮件 id 在第二层）
- * 是 `Mailbox/set` 的失败记法，留着兼容只为「万一哪天又走回那条路时不会把每次失败读成成功」。
- * 上游还允许把 `updated` 回成空对象（mock 与实测都是 `{}`）——按邮件 id 去查顶层
- * 会把每一次成功都读成失败。所以判据只用「notUpdated 里有没有这批邮件」，
- * 并把失败的封数交回调用点做文案。
- */
-function failedMoveIds(notUpdated: SetLike['notUpdated'], requested: string[]): string[] {
-  if (!notUpdated || Object.keys(notUpdated).length === 0) return []
-  const wanted = new Set(requested)
-  const out = new Set<string>()
-  for (const [key, value] of Object.entries(notUpdated)) {
-    const nested = value && typeof value === 'object' && !('type' in value)
-    if (nested && !wanted.has(key)) {
-      // 两层形状：{ <mailboxId>: { <emailId>: problem } }
-      for (const emailId of Object.keys(value as Record<string, unknown>)) out.add(emailId)
-      continue
-    }
-    // 扁平形状：{ <emailId>: problem }
-    out.add(key)
-  }
-  const hits = requested.filter((id) => out.has(id))
-  // 兜底：notUpdated 非空却一个都对不上 ⇒ 整批按失败处理，不给「静默没移动」留活路
-  return hits.length > 0 ? hits : requested.slice()
-}
-
-/**
- * 关键字写入（`Email/set.update`，标已读 / 标星）里哪几封没落进去。
- * 成功形态是 `updated:{<id>:null}`（值为 null，判键在不在），失败原因在 `notUpdated` 里，
- * 方法层照旧 ok —— 判定口径复用 keywords.ts 的 `setWriteFailed`，不在这儿另立一套。
- */
-function failedUpdateIds(res: SetLike, requested: string[]): string[] {
-  if (requested.length === 0) return []
-  const nu = res.notUpdated
-  if (nu && Object.keys(nu).length > 0) {
-    const hits = requested.filter((id) => Object.prototype.hasOwnProperty.call(nu, id))
-    return hits.length > 0 ? hits : requested.slice()
-  }
-  // 没有 notUpdated 也不等于写成功：整批里没出现在 updated 的那些就是没证据的那些
-  if (!setWriteFailed(res, requested[0], 'update').failed) return []
-  const updatedKeys = new Set(Object.keys(res.updated ?? {}))
-  const missing = requested.filter((id) => !updatedKeys.has(id))
-  return missing.length > 0 ? missing : requested.slice()
-}
 
 function MailboxRail({
   mailboxes,
@@ -420,9 +374,18 @@ export default function MailPage() {
     // stateMismatch / olderStateNotAvailable，而且每 45s 重复同一个必败请求。
     // 放在这里而不是另起一个 effect，是为了让「清 state」和「起轮询」同一时刻发生。
     if (polledAccountRef.current !== accountId) {
+      const first = polledAccountRef.current === null
       polledAccountRef.current = accountId
       stateRef.current = { email: null, mailbox: null }
       pollDownRef.current = false
+      if (!first) {
+        // 换账号：视图状态全是上一个账号的（mailboxId 甚至可能是别人的），必须一起清。
+        // 清成 null 后，选收件箱的那个 effect 会自动给新账号挑一个默认夹。
+        setMailboxId(null)
+        setSelected([])
+        setOpenEmailId(null)
+        setPage(1)
+      }
     }
     let alive = true
     const tick = async () => {
@@ -541,7 +504,11 @@ export default function MailPage() {
     }
     // 先刷新再报结果：界面显示的必须是服务器上的真实位置，不是「我们希望它移动了」
     await refresh()
-    const failed = failedMoveIds(res.notUpdated, ids)
+    // 移走的邮件已经不在当前文件夹：选中集合与阅读器都别继续指着它们
+    setSelected((prev) => prev.filter((id) => !ids.includes(id)))
+    if (openEmailId && ids.includes(openEmailId)) setOpenEmailId(null)
+    // 移动是 Email/set.update：与改关键字用同一条判据（逐 id 看 updated 里有没有证据）
+    const failed = failedUpdateIds(res, ids)
     if (failed.length === 0) toast.success(t('mail.toast.moved'))
     else if (failed.length === ids.length) toast.error(t('mail.toast.moveFailed', { total: ids.length }))
     else toast.error(t('mail.toast.movePartial', { total: ids.length, failed: failed.length }))

@@ -14,6 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Check, FileClock, Loader2, Paperclip, Plus, Send, Trash2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { useConfirm } from '@/framework/components/ConfirmDialog'
 import { ResponsiveDialog } from '@/framework/components/ResponsiveDialog'
 import { FormLayout } from '@/framework/components/FormLayout'
 import { RichTextEditor } from '@/framework/components/RichTextEditor'
@@ -177,6 +178,7 @@ export function Composer({
   onDraftChange,
 }: ComposerProps) {
   const { t } = useTranslation()
+  const confirm = useConfirm()
   const [to, setTo] = useState<EmailAddress[]>(seed.to ?? [])
   const [cc, setCc] = useState<EmailAddress[]>(seed.cc ?? [])
   const [bcc, setBcc] = useState<EmailAddress[]>(seed.bcc ?? [])
@@ -445,6 +447,18 @@ export function Composer({
       toast.error(t('mail.compose.needRecipient'))
       return
     }
+    // 附件还在传 / 传失败了就先别发：buildPayload 只带 state==='done' 的附件，
+    // 现在发出去等于**静默丢附件**——收件人看不到，发件人以为发了。
+    const uploading = attachments.filter((a) => a.state === 'uploading').length
+    if (uploading > 0) {
+      toast.error(t('mail.compose.attachUploading', { n: uploading }))
+      return
+    }
+    const failedAtt = attachments.filter((a) => a.state === 'error').length
+    if (failedAtt > 0) {
+      toast.error(t('mail.compose.attachFailed', { n: failedAtt }))
+      return
+    }
     if (!identityId) {
       toast.error(t('mail.compose.noIdentity'))
       return
@@ -524,11 +538,30 @@ export function Composer({
   }
 
   const onClose = (next: boolean) => {
-    if (!next && dirtyRef.current && saveState !== 'saved') {
-      // 关窗前把最后一版存进草稿箱，别丢用户内容
-      void doSave(true)
+    if (next) {
+      onOpenChange(true)
+      return
     }
-    onOpenChange(next)
+    if (!dirtyRef.current || saveState === 'saved') {
+      onOpenChange(false)
+      return
+    }
+    // 关窗前真的把最后一版存进草稿箱；**存不上就别悄悄关**——原来的写法是
+    // `void doSave(true)` 之后立刻关窗，保存失败（网络/上游）时用户的内容连提示都没有就没了。
+    void (async () => {
+      const id = await doSave(true)
+      if (id) {
+        onOpenChange(false)
+        return
+      }
+      const ok = await confirm({
+        title: t('mail.compose.closeUnsavedTitle'),
+        description: t('mail.compose.closeUnsavedBody'),
+        confirmText: t('mail.compose.closeUnsavedConfirm'),
+        destructive: true,
+      })
+      if (ok) onOpenChange(false)
+    })()
   }
 
   const saveBadge = (() => {
