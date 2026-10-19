@@ -206,7 +206,9 @@ export default function DomainCheckPage() {
         </div>
 
         <div className="flex flex-col gap-2 md:flex-row md:items-center">
-          {/* 体检会落库并打外部 DNS，走 maildomain:edit；只有 maildomain:list 的角色能看结果但不能重跑 */}
+          {/* 体检会落库并打外部 DNS，走 maildomain:edit；只有 maildomain:list 的角色不能重跑。
+              注意：历史结果（check_result/checked_at）后端已经存了，但这个页面**还没读它**，
+              所以 readOnly 文案只承诺"不能重跑"，不承诺"能看上次结果"——那是句没兑现的话。 */}
           <Can
             perm="maildomain:edit"
             fallback={<span className="text-xs text-muted-foreground">{t('mail.check.readOnly')}</span>}

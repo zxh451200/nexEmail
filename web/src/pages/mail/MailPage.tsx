@@ -869,7 +869,16 @@ export default function MailPage() {
       busy={false}
     />
   ) : (
-    <EmptyState className="h-full" icon={<Inbox className="h-6 w-6" aria-hidden="true" />} title={t('mail.reader.selectHint')} />
+    <div className="flex h-full min-h-0 flex-col">
+      {/* 手机上阅读区是全屏层：这里如果只放一个空状态，用户会被困在这屏（没有返回入口）。
+          打开的信被轮询/别处删掉时正好会落到这一支。网页端多一个按钮无害。 */}
+      {openEmailId ? (
+        <Button type="button" variant="ghost" className="m-2 self-start" onClick={() => setOpenEmailId(null)}>
+          {t('mail.action.back')}
+        </Button>
+      ) : null}
+      <EmptyState className="min-h-0 flex-1" icon={<Inbox className="h-6 w-6" aria-hidden="true" />} title={t('mail.reader.selectHint')} />
+    </div>
   )
 
   const headerActions = (

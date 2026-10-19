@@ -228,7 +228,7 @@
       "description": "Checks MX / SPF / DKIM / DMARC records and tells you what to fill in when something is missing.",
       "domain": "Domain to check",
       "run": "Run check",
-      "readOnly": "You can view the last result; rerunning needs domain edit permission.",
+      "readOnly": "Rerunning the check needs domain edit permission.",
       "needDomain": "Choose a domain first",
       "failed": "The check did not finish. Please retry later.",
       "total": "Checks",

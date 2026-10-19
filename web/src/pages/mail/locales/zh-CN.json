@@ -228,7 +228,7 @@
       "description": "检查 MX / SPF / DKIM / DMARC 等记录，缺什么会给出应填值。",
       "domain": "要体检的域名",
       "run": "开始体检",
-      "readOnly": "你只能查看上次结果，重跑体检需要域名编辑权限。",
+      "readOnly": "重跑体检需要域名编辑权限。",
       "needDomain": "先选择一个域名",
       "failed": "体检没有跑完，请稍后重试。",
       "total": "检查项",
