@@ -158,6 +158,7 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 |---|---|
 | `web/src/pages/mail/folders.ts` | 纯逻辑：`childrenOf` / `descendantsOf`（后序）/ `destroyRounds`（**一轮一层**，因为同批先删子级救不了父级）/ `mailboxScopeIds`（`inMailbox` 不递归，查子树要自己带齐后代 id）/ `subtreeEmailCount` / `folderLabel` / `normalizeMailboxName`。闸：`folders.test.ts`（9 条，含"一轮全删"这个子——它必须且只让分层那条变红） |
 | `web/src/pages/mail/jmap.ts` 的 `createMailbox` / `renameMailbox` / `destroyMailboxes` | 只有上游形状：create 发 `{name, parentId, role:null, sortOrder}`，判定走 `createdIdOf` / `setWriteFailed`（**判键不判真值**，`updated:{id:null}` 才是成功），destroy 读 `destroyed:[…]` + 按 id 键的 `notDestroyed` |
+| `web/src/pages/mail/paging.ts` | `collectPagedIds`：删文件夹前把邮箱里的信全扫出来时用的分页循环。**唯一会批量销毁数据的路径**，所以把循环从 I/O 里抠出来，用假分页器在 node 里穷举边界（整页/短页/触顶/重复 id/中途抛错）——中途失败必须整体 reject，`truncated` 必须能让调用方停下来说"没扫全"。闸：`paging.test.ts`（7 条，两个负控制分别让"满页就停"和"触顶不说"变红） |
 | `web/src/pages/mail/MailboxManager.tsx` | 界面：`MailboxRail` 底部的「文件夹管理」入口，新建（父级用**下拉**，不让人敲 id——当初误判「子文件夹做不了」就是因为把账号 id 当 parentId 传）、行内改名、删除前报「连同 N 封邮件」。有 `role` 的系统邮箱不在这里管理 |
 
 `mail.mock.ts` 同步补了实测形状：`parentId` 支持同批 `#别名` 与真 id、父级不存在记进 `notCreated`、`destroy` 真的实现了并演 `mailboxHasChild`（**同一批里子级删了父级照样拒**）与 `mailboxHasEmail`（**非空邮箱删不掉**，以前 mock 会"顺手把信也删了"，等于替上游圆场）。删除流程因此是「先清邮件、再一轮一层删邮箱」，确认框**不再报封数**（那个数字只能来自缓存里的 `totalEmails`，轮询只告诉你有变化，拿它承诺当下事实一定会说谎），真实数字等删完再报。

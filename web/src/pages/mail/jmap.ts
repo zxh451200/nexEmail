@@ -19,6 +19,7 @@ import { ApiError, http } from '@/framework/request/http'
 import { bodyPartText, createdIdOf, setBlobTemplates, setWriteFailed, vacationSetOutcome } from './api'
 import { resolveBodyTexts, type BodyTexts } from './bodies'
 import { changesArgs } from './changes'
+import { collectPagedIds } from './paging'
 import type {
   CallResult,
   DeliveryEntry,
@@ -452,20 +453,22 @@ const MAILBOX_SCAN_PAGE = 200
 const MAILBOX_SCAN_MAX_PAGES = 25
 
 export async function emailIdsInMailbox(accountId: Id, mailboxId: Id): Promise<{ ids: Id[]; truncated: boolean }> {
-  const ids: Id[] = []
-  for (let page = 0; page < MAILBOX_SCAN_MAX_PAGES; page += 1) {
-    const res = await callOne<{ ids: Id[] }>(accountId, 'Email/query', {
-      filter: { inMailbox: mailboxId },
-      position: page * MAILBOX_SCAN_PAGE,
-      limit: MAILBOX_SCAN_PAGE,
-      properties: ['id'],
-      sort: null,
-    })
-    const batch = res.ids ?? []
-    ids.push(...batch)
-    if (batch.length < MAILBOX_SCAN_PAGE) return { ids, truncated: false }
-  }
-  return { ids, truncated: true }
+  // 分页循环本身抽到 ./paging.ts：那是唯一一条会批量销毁数据的路径，
+  // 边界（整页、短页、触顶、重复 id、中途失败）用假分页器在 node 里穷举，别靠真机碰运气。
+  return collectPagedIds(
+    async (position, limit) => {
+      const res = await callOne<{ ids: Id[] }>(accountId, 'Email/query', {
+        filter: { inMailbox: mailboxId },
+        position,
+        limit,
+        properties: ['id'],
+        sort: null,
+      })
+      return res.ids ?? []
+    },
+    MAILBOX_SCAN_PAGE,
+    MAILBOX_SCAN_MAX_PAGES,
+  )
 }
 
 /* ---------------------------------- 草稿 / 发送 ---------------------------------- */
