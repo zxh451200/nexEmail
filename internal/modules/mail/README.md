@@ -38,6 +38,7 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 
 对部署方是一句话：**生产那台 Stalwart 必须完成过正常的 web 安装（bootstrap）**，`NEXADMIN_MAIL_ADMIN_USER/PASSWORD` 填安装时创建的管理员；把 recovery 播种的实例当生产实例交出去，等于交付一个开不出邮箱的系统。
 **但这是生产配置要求，不是验证限制**（2026-10-19 更正我自己写早的一条结论）：把 `NEXADMIN_MAIL_URL` 指到 recovery 端口、管理凭据填 recovery 管理员，**后端管理面这条链完整跑得通**——同一台 scratch 实例上实测走完「向导初始化 → 建域 `e2e.test` → 建邮箱行 → `POST /mailaccounts/:id/provision` 返回 `provisioned:true`（回读 `stalwartAccountId=e`、`stalwartDomainId=c`、`lastSyncAt` 有值）→ `POST .../passwords` 拿到一次性口令」，全程 200；随后 `GET /mail/accounts`、`GET /mail/session` 都正常，session 的 `apiUrl=/api/v1/mail/jmap`、`downloadUrl=/api/v1/mail/blob/{accountId}/{blobId}?type={type}&name={name}`，客户端的 `firstUsableAccount` + `accountIdFromSession` 在真实回包上挑出 `accountId="e"`。
+**这条能力的边界要看 store（两处观测不同，别当通用结论）**：上面那次用的是**先前跑过正常模式**的 store，recovery 端口对普通账号也供数据面；而今晚在一份**只经 recovery 播种、从未进过正常模式**的新 store 上（域名 `p2.test`），普通账号打 `/jmap/session` 与 `POST /jmap/` 一律 `403 You do not have enough permissions`，只有 recovery 管理员能用管理对象。所以「把 URL 指到 recovery 端口就能验普通用户视角」这句不要照抄——要验普通用户的数据面，仍需一台正常模式实例；挪不开端口（`STALWART_*` 改不动，`x:NetworkListener/set` 的 `bind` 六种形状全被拒：数组/字符串/索引 map/`{host,port}` 报 `Invalid value|key for object property ["bind"]`，`endpoint` 报 `Invalid property`；只播种过的 store 上 `x:NetworkListener/get` 是空列表，说明端口来自内建默认值）。
 所以真机上**只剩一处空白**：React 层对着真代理点一遍（本机浏览器连接器只能导航、`evaluate_script` 一直超时，同一晚第二次；mock 模式下阅读区/回复/发送那三条通路已经点过）。别再把它当成"开通流程没验过"。
 顺带记两条这次**验到**的行为：上游 401 会被代理成 503，消息里只有方法名与原因、不含凭据；给没开通的账号发口令是 409（不是静默成功）。
 
