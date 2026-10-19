@@ -1,0 +1,12 @@
+{
+  "settings": {
+    "security": {
+      "minutes": "{{count}} minutes",
+      "minutes_one": "{{count}} minute",
+      "minutes_other": "{{count}} minutes",
+      "times": "{{count}} attempts",
+      "times_one": "{{count}} attempt",
+      "times_other": "{{count}} attempts"
+    }
+  }
+}
