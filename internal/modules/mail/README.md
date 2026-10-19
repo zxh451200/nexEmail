@@ -287,6 +287,21 @@ NEXADMIN_MAIL_SPIKE_SEND=1 \
 go test ./internal/mail/jmap/ -run TestSpike -v
 ```
 
+### 不需要上游的闸（每次改 `web/src/pages/mail` 都要跑）
+
+```bash
+cd web && node --test src/pages/mail/
+```
+
+| 文件 | 守什么 |
+| --- | --- |
+| `changes.test.ts` | 轮询首帧的 `sinceState` 形状（必须**整键省略**）与增量字段名 `created`；两条负控制各自只红该红的那两条 |
+| `folders.test.ts` | 子树后序、一轮一层删除（同批先删子级救不了父级）、`parentId` 邻接、名称只挡纯空白（不发明没测过的规则） |
+| `paging.test.ts` | 批量扫描边界：整页/短页/触顶/重复 id/中途失败必须整体 reject；两个负控制 |
+| `localekeys.test.ts` | `t('key',{…})` 的字面 key 在两份词典里都存在、占位符同名、`count` 复数解析、zh/en 键集合一致 |
+| `draft.test.ts` / `bodies.test.ts` / `threads.test.ts` / `keywords.test.ts` | 草稿载荷（`subParts`）、正文取法（`bodyValues` 恒空时走部件 blob）、按引用并线程、关键字判定 |
+| `stalwart-shapes.test.ts` | env-gated：把客户端产出的载荷真的发给上游。**没配 `NEXEMAIL_STALWART_*` 时它是 skip，skip ≠ 通过** |
+
 **已经在本地 0.16.26 实例上实测过**（管理面 + 数据面两侧的形状，逐条 create/get/update 回读）：管理面入口是 `/jmap/`、管理面走 Basic、账号/凭据/别名的字段形状与整 map 替换语义、账号 id == accountId、数据面只吃 Basic、session 的三个 URL 模板、SCIM 企业版专属、账号配额设不了、应用专用口令做不到、建域自动出 DKIM。**webmail 的发信链路也整条跑通**（正常模式、有真实邮箱地址的实例）：普通邮箱凭据下 `Identity/get` → `Email/set` 建草稿 → `EmailSubmission/set` 只给 `{identityId, emailId:"#别名"}` → `created.undoStatus` 直接 `final` → `EmailSubmission/get` 里能看到 `deliveryStatus`（实测 `550 5.1.2 Mailbox does not exist.`，说明 SMTP 真跑了）。**两处旧口径已推翻**：`onSuccessUpdateEmail`/`onSuccessDestroyEmail` 这类级联字段在这条路上**一律被拒**（发信后搬草稿只能客户端自己写 `Email/set`）；**EmailSubmission 没有 `thread` 属性**（传了报 `invalidProperties`）照旧。这些结论都在上面「上游实测事实」表里，**不要再当未验证前提写进代码或文档**。
 
 **仍未在真机上证实**的只剩一条：**出站 25 端口可达性与 IP 段信誉**（要真实外发，本地单机测不出来，只有部署方能在目标网络验）。
