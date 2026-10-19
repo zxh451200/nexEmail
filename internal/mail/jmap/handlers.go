@@ -1,6 +1,7 @@
 package jmap
 
 import (
+	"bufio"
 	"errors"
 	"io"
 	"net/http"
@@ -308,18 +309,28 @@ func (h *Handler) forward(c *gin.Context, up *http.Request) {
 	}
 	defer resp.Body.Close()
 
+	if resp.Body == nil {
+		c.Status(resp.StatusCode)
+		return
+	}
+	// 先探一个字节再落状态码：一旦把 200 写出去，后面 body 读失败就只能给客户端
+	// 半截响应，而它会把它当成一次正常回包。探不到就直接报 502，别发一个空壳 200。
+	br := bufio.NewReader(resp.Body)
+	if _, err := br.Peek(1); err != nil {
+		h.log.Error("mail: upstream body unreadable before headers", zap.Error(err))
+		response.Fail(c, response.Unavailable("error.unavailable"))
+		return
+	}
 	for _, k := range passthroughHeaders {
 		if v := resp.Header.Get(k); v != "" {
 			c.Header(k, v)
 		}
 	}
-	if resp.Body == nil {
-		c.Status(resp.StatusCode)
-		return
-	}
 	c.Status(resp.StatusCode)
-	if _, err := io.Copy(c.Writer, resp.Body); err != nil {
-		h.log.Warn("mail: response copy failed")
+	if _, err := io.Copy(c.Writer, br); err != nil {
+		// 中途断流没法回收已发出的状态码；至少把 Content-Length 透传出去，
+		// 让客户端能凭长度不符发现"这不是完整响应"，同时按错误级别留痕。
+		h.log.Error("mail: response copy failed mid-stream", zap.Error(err))
 	}
 }
 
