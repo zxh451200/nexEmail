@@ -77,6 +77,8 @@ export default function CalendarPage() {
   })
   const [time, setTime] = useState('09:00')
   const [duration, setDuration] = useState('PT1H')
+  // 目标日历：默认日历；多日历时可改（实测 Calendar/set.create 可建多个、Calendar/get 会列出全部）
+  const [calendarId, setCalendarId] = useState<string>('')
   const [saving, setSaving] = useState(false)
 
   const defaultCalendar = calendars.find((c) => c.isDefault) ?? calendars[0] ?? null
@@ -85,6 +87,7 @@ export default function CalendarPage() {
     setEditingId(null)
     setTitle('')
     setDuration('PT1H')
+    setCalendarId(defaultCalendar?.id ?? '')
     setOpen(true)
   }
 
@@ -118,7 +121,7 @@ export default function CalendarPage() {
       const out = editingId
         ? await updateEvent(accountId, editingId, { title: title.trim(), start, duration })
         : await createEvent(accountId, {
-            calendarId: defaultCalendar!.id,
+            calendarId: calendarId || defaultCalendar!.id,
             title: title.trim(),
             start,
             duration,
@@ -265,7 +268,26 @@ export default function CalendarPage() {
               </select>
             </label>
           </div>
-          {!editingId ? <p className="text-xs text-muted-foreground">{t('mail.calendar.calendarNote', { name: defaultCalendar?.name ?? '—' })}</p> : null}
+          {!editingId && calendars.length > 1 ? (
+            <label className="flex flex-col gap-1 text-sm">
+              <span className="text-muted-foreground">{t('mail.calendar.fieldCalendar')}</span>
+              <select
+                value={calendarId || defaultCalendar?.id || ''}
+                onChange={(e) => setCalendarId(e.target.value)}
+                aria-label={t('mail.calendar.fieldCalendar')}
+                className="h-11 rounded-md border bg-background px-2 text-sm text-foreground"
+              >
+                {calendars.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          {!editingId && calendars.length <= 1 ? (
+            <p className="text-xs text-muted-foreground">{t('mail.calendar.calendarNote', { name: defaultCalendar?.name ?? '—' })}</p>
+          ) : null}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
               {t('mail.calendar.cancel')}

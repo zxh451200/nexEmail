@@ -314,7 +314,8 @@
       "deleted": "Event deleted",
       "deleteTitle": "Delete event",
       "deleteBody": "Delete “{{title}}”? This cannot be undone.",
-      "deleteConfirm": "Delete"
+      "deleteConfirm": "Delete",
+      "fieldCalendar": "Calendar"
     }
   }
 }

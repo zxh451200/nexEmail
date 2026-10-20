@@ -314,7 +314,8 @@
       "deleted": "事件已删除",
       "deleteTitle": "删除事件",
       "deleteBody": "删除「{{title}}」？这个操作不可撤销。",
-      "deleteConfirm": "删除"
+      "deleteConfirm": "删除",
+      "fieldCalendar": "日历"
     }
   }
 }

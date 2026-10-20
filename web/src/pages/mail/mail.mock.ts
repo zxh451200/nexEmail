@@ -855,7 +855,12 @@ function dispatch(method: string, args: Record<string, unknown>, batch: Batch): 
       return {
         accountId,
         state: 'cal',
-        list: [{ id: CALENDAR_ID, name: '默认日历', description: null, color: null, isDefault: true, isVisible: true, isSubscribed: true }],
+        list: [
+          { id: CALENDAR_ID, name: '默认日历', description: null, color: null, isDefault: true, isVisible: true, isSubscribed: true },
+          // 第二个日历：实测 `Calendar/set.create` 可建多个、`Calendar/get` 会列出全部，
+          // mock 备一个，让"多日历选择"这条路径在本地可练
+          { id: 'cal-work', name: '工作日历', description: null, color: null, isDefault: false, isVisible: true, isSubscribed: true },
+        ],
         notFound: [],
       }
     }
