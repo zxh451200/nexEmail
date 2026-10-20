@@ -20,6 +20,7 @@ import { bodyPartText, createdIdOf, setBlobTemplates, setWriteFailed, vacationSe
 import { resolveBodyTexts, type BodyTexts } from './bodies'
 import { destroyOutcome } from './keywords'
 import { changesArgs } from './changes'
+import { stripApiBase } from './paths'
 import { collectPagedIds } from './paging'
 import type {
   CallResult,
@@ -76,17 +77,14 @@ function usingFor(methods: string[]): string[] {
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api/v1'
 
-/** 代理返回的 apiUrl 可能带 /api/v1 前缀，也可能已经带站点 origin；统一换算成 axios 可用的相对路径 */
+/**
+ * 代理返回的 apiUrl 可能带 /api/v1 前缀，也可能已经带站点 origin；统一换算成 axios 可用的相对路径。
+ * 判据是 **baseURL 的 pathname**（见 ./paths.ts）——按原始字符串比会在 baseURL 写成绝对地址时失效，
+ * 拼出 `/api/v1/api/v1/mail/jmap` 然后 404，而界面只表现成"读不到邮箱"。
+ */
 export function toRequestPath(url: string | undefined, fallback: string): string {
   if (!url) return fallback
-  try {
-    const abs = new URL(url, window.location.origin)
-    const path = abs.pathname + abs.search
-    if (path.startsWith(API_BASE)) return path.slice(API_BASE.length) || '/'
-    return path
-  } catch {
-    return url.startsWith(API_BASE) ? url.slice(API_BASE.length) || '/' : url
-  }
+  return stripApiBase(url, API_BASE)
 }
 
 let sessionCache: JmapSession | null = null

@@ -292,6 +292,8 @@ export function accountIdFromSession(session: JmapSession | undefined, prefer?: 
 /* Blob 上传 / 下载（走代理，浏览器不接触 Stalwart）                      */
 /* ------------------------------------------------------------------ */
 
+import { stripApiBase } from './paths'
+
 const API_BASE = import.meta.env.VITE_API_BASE || '/api/v1'
 
 // 框架默认 20s 超时（framework/request/http.ts）对 25MB 附件太紧，二进制单独放宽。
@@ -320,9 +322,9 @@ function expand(tpl: string, vals: Record<string, string>): string {
   )
 }
 
-/** 去掉 API_BASE 前缀，交给带 baseURL 的 axios，避免 /api/v1/api/v1/ */
+/** 去掉 API_BASE 前缀，交给带 baseURL 的 axios，避免 /api/v1/api/v1/（判据是 pathname，见 ./paths.ts） */
 function toApiPath(url: string): string {
-  return url.startsWith(API_BASE) ? url.slice(API_BASE.length) || '/' : url
+  return stripApiBase(url, API_BASE)
 }
 
 /** 裸 body 上传；type/name 作为 query 提供给代理做校验与转发 */

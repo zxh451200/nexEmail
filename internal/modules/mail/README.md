@@ -243,6 +243,13 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 
 前端 `mailaccount/contract.ts` 的镜像表 + 两道 mock 必须跟字典同步，由一条三方 parity 闸守着：后端字典 ↔ 后端 Go 里在用的 key ↔ 前端镜像表，三份清单各自现取，不许手抄名单（手抄清单是第二份拷贝，少抄一项就变假闸，本项目已经为此红过一次）。
 
+### 客户端路径归一化（2026-10-20 真代理点检时发现并修掉）
+
+代理在 session 里把 `apiUrl/uploadUrl/downloadUrl` 改写成本站路径（`/api/v1/mail/jmap` 这类），客户端要把它交给**带 baseURL 的 axios**，所以必须剥掉 baseURL 那一段。旧实现拿 `VITE_API_BASE` 的**原始字符串**去 `startsWith` 比较——当它写成相对路径（`/api/v1`，生产常见）时没问题，一旦写成**绝对地址**（`VITE_API_BASE=http://127.0.0.1:18081/api/v1`，跨域部署的合法配置），比较永远失败，路径原样带着前缀交给 axios，于是请求打到 `/api/v1/api/v1/mail/jmap` → 404「资源不存在」，界面上只表现成"读不到邮箱/列表空空如也"，一路的单元测试与 mock 都照不出这个错。
+
+修法：判据换成 **baseURL 的 pathname**（`web/src/pages/mail/paths.ts` 的 `apiBasePath`/`stripApiBase`），`jmap.ts` 与 `api.ts` 两处共用；闸在 `paths.test.ts`（相对 base / 绝对 base / 带 origin 的绝对路径 / 无前缀 / 空串边界），负控制：改回按字符串比，"绝对 base"那条立刻红。
+**教训**：这条只能靠"把真前端接到真代理上点一遍"发现——mock 的 session 本来就不带 `/api/v1` 前缀，所以它天生测不到这一段。
+
 ## 写入结果的判定口径（所有界面写操作共用一套）
 
 JMAP 的 set 方法**"调用成功"不等于"对象写成功"**：失败躺在 `notCreated` / `notUpdated` / `notDestroyed` 里，HTTP 与 methodResponses 照旧是 ok。更阴的是上游还会**静默忽略**——回 ok、成功键为空、失败键也为空，一封都没动（数据面实测过同款）。所以界面侧只认**证据**：
