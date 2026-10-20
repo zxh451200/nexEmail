@@ -39,15 +39,13 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 对部署方是一句话：**生产那台 Stalwart 必须完成过正常的 web 安装（bootstrap）**，`NEXADMIN_MAIL_ADMIN_USER/PASSWORD` 填安装时创建的管理员；把 recovery 播种的实例当生产实例交出去，等于交付一个开不出邮箱的系统。
 **但这是生产配置要求，不是验证限制**（2026-10-19 更正我自己写早的一条结论）：把 `NEXADMIN_MAIL_URL` 指到 recovery 端口、管理凭据填 recovery 管理员，**后端管理面这条链完整跑得通**——同一台 scratch 实例上实测走完「向导初始化 → 建域 `e2e.test` → 建邮箱行 → `POST /mailaccounts/:id/provision` 返回 `provisioned:true`（回读 `stalwartAccountId=e`、`stalwartDomainId=c`、`lastSyncAt` 有值）→ `POST .../passwords` 拿到一次性口令」，全程 200；随后 `GET /mail/accounts`、`GET /mail/session` 都正常，session 的 `apiUrl=/api/v1/mail/jmap`、`downloadUrl=/api/v1/mail/blob/{accountId}/{blobId}?type={type}&name={name}`，客户端的 `firstUsableAccount` + `accountIdFromSession` 在真实回包上挑出 `accountId="e"`。
 **这条能力的边界要看 store（两处观测不同，别当通用结论）**：上面那次用的是**先前跑过正常模式**的 store，recovery 端口对普通账号也供数据面；而今晚在一份**只经 recovery 播种、从未进过正常模式**的新 store 上（域名 `p2.test`），普通账号打 `/jmap/session` 与 `POST /jmap/` 一律 `403 You do not have enough permissions`，只有 recovery 管理员能用管理对象。所以「把 URL 指到 recovery 端口就能验普通用户视角」这句不要照抄——要验普通用户的数据面，仍需一台正常模式实例；挪不开端口（`STALWART_*` 改不动，`x:NetworkListener/set` 的 `bind` 六种形状全被拒：数组/字符串/索引 map/`{host,port}` 报 `Invalid value|key for object property ["bind"]`，`endpoint` 报 `Invalid property`；只播种过的 store 上 `x:NetworkListener/get` 是空列表，说明端口来自内建默认值）。
-**「换个端口」这条路已经彻底堵死**（2026-10-20 追查）：`stalwart.exe --help` 把 `-c` 写成 "configuration file"，但它其实只接受**数据存储定义**（给一份普通 JSON 会报 `Failed to parse data store settings … missing field @type`）；没有配置文件时，8080 是它硬编码的 initial-setup 端口（二进制字符串：`No configuration file was found. Port 8080 is open for initial setup.`）；而 HTTP listener 的配置只有在**正常模式跑过一次**之后才会在 store 里物化（recovery 模式下 `x:NetworkListener/get` 恒空、`set` 的 bind 各形状全被拒）。也就是说正常模式实例必然先占 8080，没有"先换个端口再改"的顺序。
+**怎么在本机起一台「正常模式 + 可用普通账号」的实例（2026-10-20 实测走通，取代此前"只能靠人工安装"的结论）**：
 
-**再补一条（2026-10-20 实测，独立验证的尝试）**：即使占住 8080，**bootstrap 也无法自动化**——bootstrap 模式下 `x:Bootstrap/set` 的 update 一律回 `invalidProperties: The selected data store has already been initialized`（试过只给 `defaultDomain`、完整对象回填、显式 Sqlite dataStore、全新 store 目录、临时管理员与 recovery 管理员两种身份）；同一次启动里 `/admin/` 是 404，能访问的只有 `/account/`（JMAP 账号 UI）。所以拿到正常模式实例只剩两条路：① 在浏览器里**人工完成一次** Stalwart 的初始设置（需要它的 admin WebUI 能加载，本机这次没能下载到）；② 用 `stalwart -e` 导出/`-i` 导入一份**已经 bootstrap 过**的 store。二者之后，三条真机闸与搜索/Sieve 测量都是十分钟的脚本活。再试「钉住管理员」这条也不行：只设 `STALWART_RECOVERY_ADMIN`（不设 RECOVERY_MODE）时，服务把 bootstrap 对象操作判成 `only allowed in bootstrap mode`——**有已知口令就不在 bootstrap 态**，两者不可兼得；纯 bootstrap 态则卡在 `data store already initialized`。这条到此封死，别再花时间。
-
-本机也没有 WSL/容器/虚拟机可承载（WSL 未安装、docker/podman/VirtualBox 均无）。
-
-所以真机上**只剩一处空白**：React 层对着真代理点一遍（mock 模式下阅读区/回复/发送那三条通路已经点过）。别再把它当成"开通流程没验过"。
-它的阻塞点是上一条那个 store 边界，不是浏览器：浏览器连接器今晚已经恢复（`evaluate_script` 能跑），但没有一台**普通账号能用数据面**的上游，页面点进去也只能拿到 403——要验就得有一台正常模式实例，而它的 HTTP 监听钉死 8080（本机是用户自己开发后台的端口，不占）。这一段要么等部署方在目标机上点，要么让用户临时腾出 8080 十分钟。
-顺带记两条这次**验到**的行为：上游 401 会被代理成 503，消息里只有方法名与原因、不含凭据；给没开通的账号发口令是 409（不是静默成功）。
+1. `stalwart.exe -c cfg.json`（cfg.json 是数据存储定义，如 `{"@type":"Sqlite","path":"…/main.db"}`），**同时**设 `STALWART_HOSTNAME` 与 `STALWART_RECOVERY_ADMIN=admin:<自定口令>`（钉住管理员，免去一次性口令）；
+2. 等 `/admin/` 返回 200（首次启动它会从 GitHub 下载 WebUI；下载成功才有管理界面）；
+3. 用该管理员经**管理面 JMAP** 建域与账号即可（`x:Domain/set`、`x:Account/set` —— 这一态下它们可用；纯 bootstrap 态会被 `only allowed in bootstrap mode` 拒，而试图 `x:Bootstrap/set` 更新则恒回 `data store already initialized`，两条老路都不通）；
+4. **停掉，去掉 `STALWART_RECOVERY_ADMIN` 再启同一份 store** → 正常模式：8080 + 25/443/465/993/995/4190 全部起来，普通账号的**数据面可用**（用账号自己的 Basic 打 `/jmap/`）。
+   注意：recovery/钉住的管理员**只在那一态有效**，正常模式下它 401（实测）。
 
 **开通并发是已知限制**（没有自动测试覆盖）：`doProvision` 只在开头查一次「是否已开通」，两个并发请求可能都通过这项检查、各自去上游建号。末步落库现在要求恰好命中 1 行，所以第二个写会被拒——但它已经在上游建出了第二个账号，留下孤儿。彻底的修法是入口按账号加互斥/幂等键，并补上「失败时回收上游账号」；在那之前，**同一账号的开通必须由调用方串行化**（别并发点）。
 
@@ -110,7 +108,17 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 | `methodCalls` 的 JSON 形状 | 上游只认**数组形式** `[["Mailbox/changes",{…},"c1"]]`；写成对象形式 `[{"method":…,"arguments":…}]` 整批 HTTP 400 `notRequest`（生产 `jmap.ts:171` 用的是数组形式，所以这条只坑探针脚本——今晚那版一次性探针就死在这里，一整轮"上游全 400"是仪器坏了，不是服务器行为） |
 
 
-**还没验到的**（这几条都**不是**本机能测出来的）：① **出站 25 端口的真实可达性与 IP 段信誉**——要真实外发才测得出；② **搜索的命中语义**——本机的 recovery 实例对 `subject`/`body`/`from`/`after` 一律回空 ids 且零错误，只有正常模式实例能分辨「搜不到」与「索引没建」；③ **Sieve 脚本激活后是否真的生效**——`SieveScript/get` 不回 `active`，只能靠真实收信观察；④ **普通用户视角的数据面**——只经 recovery 播种（哪怕已 bootstrap）的 store 上普通账号仍 403，浏览器点检要在正常模式实例上做。正常模式实例上能验的都验掉了：SMTP **确实尝试了**投递并把拒绝原文写进 `deliveryStatus`（实测 `550 5.1.2 Mailbox does not exist.`），所以「发信后什么都看不见」不是 Stalwart 的限制。
+**2026-10-20 用上述配方起了一台正常模式实例，把原先"本机验不了"的几条一次量完**：
+
+| 项 | 结论 |
+| --- | --- |
+| 搜索命中语义 | **可用**。对刚建的一封邮件，`text` / `subject` / `body` / `from` / `after` **全部命中**（此前 recovery store 上的空结果是那台机器索引没建好的假象）。客户端"搜索为空时的活体探针"因此在健康服务器上不会误报 |
+| Sieve 激活是否生效 | **不生效**。`SieveScript/set` 的 `activate:[id]` 被接受且不报错，`SieveScript/get` 也**从不回 `active`**；实测把规则写成 `fileinto "Sieve靶"` 并激活后，经 SMTP 投一封带 `X-Verify` 的信，信落在**垃圾邮件**而不是靶邮箱 → 这条路在本版本上不可用，界面别做 |
+| 普通用户数据面 | **可用**（正常模式下普通账号自己的 Basic 能打 `/jmap/`；recovery/钉住管理员在正常模式 401） |
+| 三条真机闸 | 全部通过：`spike_test` A1–A11、`live_proxy_test` 七个子测试（含今晚新增的轮询与删邮箱保护）、`stalwart-shapes` 四条（客户端载荷真的落到上游） |
+| React 层对真代理点检 | **完成并抓出一个真 bug**：见下一节 |
+
+**仍未验的只剩一条**：**出站 25 端口的真实可达性与 IP 段信誉**（要真实外发，只有部署方能在目标网络验）。
 
 **取证环境与教训（2026-10-19 补）**：上面标 **正常模式实测** 的行出自一台 `http://127.0.0.1:8080` 上的 Stalwart 0.16.26 社区版，正常模式、已完成 bootstrap、有真实邮箱账号（域名 probe.test，账号 spike@probe.test，accountId `b`，邮箱 id a=Inbox / d=Drafts / e=Sent）。而更早那台探针实例（卡在 bootstrap 模式、搜索/解析链坏掉、唯一账号没有邮件地址）上得出的三条「服务器行为」——**不返回 `preview`、正文读写不通、发信级联可用**——全部是**坏实例的观测**，本表已逐条更正，旧口径见各行括注。教训值得留着：读路径整体不可信的机器上，「服务器不返回 X」这类结论一概不成立，只能记成「这台机器验不了 X」。取证用的实例与脚本都是一次性临时资产，**跑完即删**（`D:\tmp\stwrk-normal\` 已于 2026-10-19 按要求清掉，包括它的 Sqlite store、`start1/start2.ps1`、各轮探针脚本与 `*.txt` 原始输出）——**别把那份目录当依赖**，要重建就按上面「环境与配方」那几行来：`stalwart.exe -c cfg.json`（`cfg.json` 就是存储定义，例如 `{"@type":"Sqlite","path":".../db/main.db"}`）→ recovery 模式（`STALWART_RECOVERY_MODE=true` + `STALWART_RECOVERY_ADMIN=<用户:口令>` + `STALWART_RECOVERY_MODE_PORT=18081`）里 `x:Domain/set` 建域、`x:Account/set` 建号 → 同一份 store 切正常模式；三条真机闸（`spike_test.go`、`live_proxy_test.go`、`web/src/pages/mail/stalwart-shapes.test.ts`）都只吃环境变量，指哪个端口都行（recovery 端口同时供管理与数据面，不必去抢 8080）。
 
