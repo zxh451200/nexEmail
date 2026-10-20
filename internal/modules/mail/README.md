@@ -228,6 +228,8 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 - **不做**（不是漏了）：编辑、删除、提醒、参与人写回、重复规则编辑——这些都没在真实服务器上验证过；界面上有一句明说。`recurrenceRule` 只做**展示**（有就显示一个重复标记）。
 - 纯逻辑（时长解析、按天分组、时间标签、表单校验、日历名挑选）在 `calendarView.ts`，闸在 `calendar.test.ts`（7 条）；JMAP 调用在 `calendar.ts`，能力 URN 由 `jmap.ts` 的 `METHOD_CAP` 映射。mock 补了 `Calendar/get`、`CalendarEvent/query|get|set`，并**照演**"复数 `recurrenceRules` 被拒"这条实测行为。
 - 浏览器验证（mock）：页面渲染出种子事件（周会 10:00–11:00，默认日历 · Asia/Shanghai）、新建事件后列表立刻出现、零 pageerror。
+- **2026-10-21 补测后扩展**：`CalendarEvent/set` 的 **update（改 title/start/duration）与 destroy 都实测可用**（改后读回即新值、删后 get 回 notFound）；`Calendar/set.create` 能建第二个日历，`Calendar/get` 会列出全部。所以界面补了**编辑与删除**（含确认框），`scopeNote` 也改成"参与人/提醒/重复规则编辑尚未验证"。
+- **联系人仍是硬阻塞**：`ContactCard/set.create` 带 `emails`/`phones` 能建成功，`ContactCard/get`（默认或显式 `properties`）**都不回这两个字段**；`update {emails}` 也回 `updated:{id:null}` 但读回依旧没有；换 `emailAddresses` 键直接被 `invalidProperties` 拒。→ **在这版服务器上，联系人的邮箱/电话存了读不回，不能做"可编辑联系人"**；要么先查清服务器认的属性（或等上游修复），要么界面只做能读回的名字。
 
 ## 目录同步（走管理面对象，不再走 SCIM）
 

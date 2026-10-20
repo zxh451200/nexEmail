@@ -295,7 +295,7 @@
       "empty": "Nothing scheduled in the next {{days}} days",
       "emptyHint": "Use “New event” to add one.",
       "untitled": "(no title)",
-      "scopeNote": "Viewing and creating only: editing, deleting and reminders have not been verified against a real server, so they are not offered.",
+      "scopeNote": "Participants, reminders and recurrence editing have not been verified against a real server, so they are not offered in this version.",
       "fieldTitle": "Title",
       "fieldDate": "Date",
       "fieldTime": "Start time",
@@ -308,7 +308,13 @@
       "save": "Save",
       "created": "Event created",
       "needTitle": "Title cannot be empty",
-      "needWhen": "Date and time are both required"
+      "needWhen": "Date and time are both required",
+      "edit": "Edit event",
+      "updated": "Event updated",
+      "deleted": "Event deleted",
+      "deleteTitle": "Delete event",
+      "deleteBody": "Delete “{{title}}”? This cannot be undone.",
+      "deleteConfirm": "Delete"
     }
   }
 }

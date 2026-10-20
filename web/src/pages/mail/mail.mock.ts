@@ -879,16 +879,42 @@ function dispatch(method: string, args: Record<string, unknown>, batch: Batch): 
     case 'CalendarEvent/set': {
       const create = (args.create ?? {}) as Record<string, Record<string, unknown>>
       const created: Record<string, unknown> = {}
+      const notCreated: Record<string, unknown> = {}
       for (const [alias, body] of Object.entries(create)) {
         // 复数的 recurrenceRules 在真机上会被拒；mock 照演，别让本地练出假支持
         if (body.recurrenceRules !== undefined) {
-          return { accountId, notCreated: { [alias]: { type: 'invalidProperties', description: 'Invalid property.', properties: ['recurrenceRules'] } } }
+          notCreated[alias] = { type: 'invalidProperties', description: 'Invalid property.', properties: ['recurrenceRules'] }
+          continue
         }
         const id = `ce-${(calendarSeq += 1)}`
         calendarEvents.push({ ...body, id, uid: `uid-${calendarSeq}` })
         created[alias] = { id }
       }
-      return { accountId, created, notCreated: {} }
+      // update / destroy 都已在真机验过（2026-10-21）；判据与项目统一口径一致：
+      // 成功键里必须有目标 id，值 null 也算成功。
+      const updated: Record<string, unknown> = {}
+      const notUpdated: Record<string, unknown> = {}
+      for (const [id, patch] of Object.entries((args.update ?? {}) as Record<string, Record<string, unknown>>)) {
+        const idx = calendarEvents.findIndex((e) => String(e.id) === id)
+        if (idx < 0) {
+          notUpdated[id] = { type: 'notFound' }
+          continue
+        }
+        calendarEvents[idx] = { ...calendarEvents[idx], ...patch }
+        updated[id] = null
+      }
+      const destroyed: string[] = []
+      const notDestroyed: Record<string, unknown> = {}
+      for (const id of ((args.destroy ?? []) as string[])) {
+        const idx = calendarEvents.findIndex((e) => String(e.id) === id)
+        if (idx < 0) {
+          notDestroyed[id] = { type: 'notFound' }
+          continue
+        }
+        calendarEvents.splice(idx, 1)
+        destroyed.push(id)
+      }
+      return { accountId, created, notCreated, updated, notUpdated, destroyed, notDestroyed }
     }
     case 'VacationResponse/set': {
       const create = args.create as Record<string, Partial<VacationResponse>> | undefined

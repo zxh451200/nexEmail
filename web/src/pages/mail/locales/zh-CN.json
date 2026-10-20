@@ -295,7 +295,7 @@
       "empty": "未来 {{days}} 天没有日程",
       "emptyHint": "点右上角「新建事件」加一个。",
       "untitled": "（无标题）",
-      "scopeNote": "当前只支持查看与新建：编辑、删除、提醒都还没在真实服务器上验证过，所以不提供。",
+      "scopeNote": "参与人、提醒与重复规则的编辑都还没在真实服务器上验证过，所以这一版不提供。",
       "fieldTitle": "标题",
       "fieldDate": "日期",
       "fieldTime": "开始时间",
@@ -308,7 +308,13 @@
       "save": "保存",
       "created": "事件已创建",
       "needTitle": "标题不能为空",
-      "needWhen": "日期和时间都要填"
+      "needWhen": "日期和时间都要填",
+      "edit": "编辑事件",
+      "updated": "事件已更新",
+      "deleted": "事件已删除",
+      "deleteTitle": "删除事件",
+      "deleteBody": "删除「{{title}}」？这个操作不可撤销。",
+      "deleteConfirm": "删除"
     }
   }
 }

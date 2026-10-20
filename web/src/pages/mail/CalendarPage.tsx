@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
-import { CalendarDays, Plus, Repeat } from 'lucide-react'
+import { CalendarDays, Pencil, Plus, Repeat, Trash2 } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { useConfirm } from '@/framework/components/ConfirmDialog'
 import { EmptyState } from '@/framework/components/EmptyState'
 import { PageContainer, PageHeader } from '@/framework/components/PageHeader'
 import { ResponsiveDialog } from '@/framework/components/ResponsiveDialog'
@@ -10,7 +11,7 @@ import { Button } from '@/framework/ui/button'
 import { Input } from '@/framework/ui/input'
 import { cn } from '@/lib/utils'
 import { accountIdFromSession, firstUsableAccount, sessionHasCapability, useJmapSession, useMailAccounts } from './api'
-import { createEvent, getCalendars, getEvents, queryEvents } from './calendar'
+import { createEvent, destroyEvent, getCalendars, getEvents, queryEvents, updateEvent, type CalendarEvent } from './calendar'
 import { CAP_CALENDARS } from './jmap'
 import { calendarNameOf, eventEnd, groupEventsByDay, timeLabel, validateNewEvent } from './calendarView'
 
@@ -21,14 +22,21 @@ function localDateTime(d: Date): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:00`
 }
 
+/** 事件 start → 表单的日期/时间（墙上时间按字面切，不做时区换算） */
+function formOf(e: CalendarEvent): { date: string; time: string; duration: string } {
+  const [date = '', rest = ''] = String(e.start ?? '').split('T')
+  return { date, time: rest.slice(0, 5), duration: e.duration || 'PT1H' }
+}
+
 /**
- * 日历（三期）：只做**实测过**的读与建。
- * 实测形状：CalendarEvent 的重复规则是 `recurrenceRule`（单数），`participants` 可读回；
- * 编辑/删除、提醒、参与人写回都没验过，所以界面上不提供（见 calendar.ts 顶部注释）。
+ * 日历（三期）：查看 + 新建 + 编辑 + 删除——这四件事都在真机上验过形状
+ * （`CalendarEvent/set` 的 create/update/destroy 均可用，2026-10-21）。
+ * 不做：参与人/提醒的写、复杂重复规则编辑（未验）。
  */
 export default function CalendarPage() {
   const { t, i18n } = useTranslation()
   const qc = useQueryClient()
+  const confirm = useConfirm()
   const accounts = useMailAccounts()
   const session = useJmapSession()
   const account = useMemo(() => firstUsableAccount(accounts.data), [accounts.data])
@@ -60,6 +68,7 @@ export default function CalendarPage() {
   const groups = useMemo(() => groupEventsByDay(events), [events])
 
   const [open, setOpen] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
   const [title, setTitle] = useState('')
   const [date, setDate] = useState(() => {
     const d = new Date()
@@ -72,6 +81,23 @@ export default function CalendarPage() {
 
   const defaultCalendar = calendars.find((c) => c.isDefault) ?? calendars[0] ?? null
 
+  const openCreate = () => {
+    setEditingId(null)
+    setTitle('')
+    setDuration('PT1H')
+    setOpen(true)
+  }
+
+  const openEdit = (e: CalendarEvent) => {
+    const f = formOf(e)
+    setEditingId(e.id)
+    setTitle(e.title ?? '')
+    setDate(f.date)
+    setTime(f.time)
+    setDuration(f.duration)
+    setOpen(true)
+  }
+
   const submit = async () => {
     const bad = validateNewEvent({ title, date, time })
     if (bad === 'title') {
@@ -82,34 +108,59 @@ export default function CalendarPage() {
       toast.error(t('mail.calendar.needWhen'))
       return
     }
-    if (!accountId || !defaultCalendar) {
+    if (!accountId || (!editingId && !defaultCalendar)) {
       toast.error(t('mail.calendar.failed'))
       return
     }
+    const start = `${date}T${time}:00`
     setSaving(true)
     try {
-      const out = await createEvent(accountId, {
-        calendarId: defaultCalendar.id,
-        title: title.trim(),
-        start: `${date}T${time}:00`,
-        duration,
-        // 发浏览器本地时区：start 是墙上时间，服务器按字面收（实测）
-        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-      })
+      const out = editingId
+        ? await updateEvent(accountId, editingId, { title: title.trim(), start, duration })
+        : await createEvent(accountId, {
+            calendarId: defaultCalendar!.id,
+            title: title.trim(),
+            start,
+            duration,
+            // 发浏览器本地时区：start 是墙上时间，服务器按字面收（实测）
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+          })
       if (!out.ok) {
         toast.error(t('mail.calendar.failedReason', { reason: out.reason ?? 'notCreated' }))
         return
       }
       setOpen(false)
-      setTitle('')
       void qc.invalidateQueries({ queryKey: ['mail', 'calendar-events', accountId] })
-      toast.success(t('mail.calendar.created'))
+      toast.success(editingId ? t('mail.calendar.updated') : t('mail.calendar.created'))
     } catch (e) {
       toast.error(t('mail.calendar.failedReason', { reason: e instanceof Error ? e.message : String(e) }))
     } finally {
       setSaving(false)
     }
   }
+
+  const remove = (e: CalendarEvent) =>
+    void (async () => {
+      if (!accountId) return
+      const ok = await confirm({
+        title: t('mail.calendar.deleteTitle'),
+        description: t('mail.calendar.deleteBody', { title: e.title || t('mail.calendar.untitled') }),
+        confirmText: t('mail.calendar.deleteConfirm'),
+        destructive: true,
+      })
+      if (!ok) return
+      try {
+        const out = await destroyEvent(accountId, e.id)
+        if (!out.ok) {
+          toast.error(t('mail.calendar.failedReason', { reason: out.reason ?? 'notDestroyed' }))
+          return
+        }
+        void qc.invalidateQueries({ queryKey: ['mail', 'calendar-events', accountId] })
+        toast.success(t('mail.calendar.deleted'))
+      } catch (err) {
+        toast.error(t('mail.calendar.failedReason', { reason: err instanceof Error ? err.message : String(err) }))
+      }
+    })()
 
   const dateFmt = new Intl.DateTimeFormat(i18n.language, { month: 'long', day: 'numeric', weekday: 'short' })
 
@@ -120,7 +171,7 @@ export default function CalendarPage() {
         description={t('mail.calendar.description', { days: HORIZON_DAYS })}
         actions={
           supported ? (
-            <Button type="button" onClick={() => setOpen(true)} disabled={!defaultCalendar}>
+            <Button type="button" onClick={openCreate} disabled={!defaultCalendar}>
               <Plus className="me-1 h-4 w-4" aria-hidden="true" />
               {t('mail.calendar.create')}
             </Button>
@@ -168,6 +219,12 @@ export default function CalendarPage() {
                         return end ? timeLabel(localDateTime(end)) : ''
                       })()}
                     </span>
+                    <Button type="button" size="sm" variant="ghost" aria-label={t('mail.calendar.edit')} onClick={() => openEdit(e)}>
+                      <Pencil className="h-4 w-4" aria-hidden="true" />
+                    </Button>
+                    <Button type="button" size="sm" variant="ghost" aria-label={t('mail.calendar.deleteTitle')} onClick={() => remove(e)}>
+                      <Trash2 className="h-4 w-4 text-destructive" aria-hidden="true" />
+                    </Button>
                   </li>
                 ))}
               </ul>
@@ -178,7 +235,7 @@ export default function CalendarPage() {
 
       <p className="text-xs text-muted-foreground">{t('mail.calendar.scopeNote')}</p>
 
-      <ResponsiveDialog open={open} onOpenChange={setOpen} title={t('mail.calendar.create')} size="md">
+      <ResponsiveDialog open={open} onOpenChange={setOpen} title={editingId ? t('mail.calendar.edit') : t('mail.calendar.create')} size="md">
         <div className="flex flex-col gap-3 p-1">
           <label className="flex flex-col gap-1 text-sm">
             <span className="text-muted-foreground">{t('mail.calendar.fieldTitle')}</span>
@@ -208,7 +265,7 @@ export default function CalendarPage() {
               </select>
             </label>
           </div>
-          <p className="text-xs text-muted-foreground">{t('mail.calendar.calendarNote', { name: defaultCalendar?.name ?? '—' })}</p>
+          {!editingId ? <p className="text-xs text-muted-foreground">{t('mail.calendar.calendarNote', { name: defaultCalendar?.name ?? '—' })}</p> : null}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
               {t('mail.calendar.cancel')}

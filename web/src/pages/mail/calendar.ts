@@ -7,7 +7,8 @@
  *   能建，读回带 uid/updated。
  * · 重复规则字段名是 **`recurrenceRule`（单数对象）**；写 RFC 里的复数 `recurrenceRules` 会被 invalidProperties 拒。
  * · `CalendarEvent/query` 的 `after`/`before` 时间窗可用。
- * 没验过的（别在这版里假装支持）：事件更新/删除、参与人的写、提醒、时区换算的边界。
+ * · `CalendarEvent/set.update`（改 title/start/duration）与 `destroy` 也已实测可用（2026-10-21）。
+ * 没验过的（别在这版里假装支持）：参与人/提醒的写、提醒触发、复杂的重复规则编辑。
  */
 import type { Id, MethodCall } from './api'
 import { call } from './jmap'
@@ -79,6 +80,45 @@ export interface NewEvent {
   /** ISO 8601 duration，如 `PT1H` */
   duration: string
   timeZone: string
+}
+
+export interface EventPatch {
+  title?: string
+  start?: string
+  duration?: string
+}
+
+/**
+ * 改事件：实测可用（`CalendarEvent/set.update` 改 title/start/duration 后读回即新值）。
+ * 成功判据照项目统一口径：`updated` 里必须有这个 id（值 null 也算），见 keywords.ts。
+ */
+export async function updateEvent(accountId: Id, id: Id, patch: EventPatch): Promise<{ ok: boolean; reason?: string }> {
+  const res = await one<{ updated?: Record<string, unknown> | null; notUpdated?: Record<string, { type?: string } | string> | null }>(
+    accountId,
+    'CalendarEvent/set',
+    { update: { [id]: patch } },
+  )
+  const nu = res.notUpdated?.[id]
+  if (nu) return { ok: false, reason: typeof nu === 'string' ? nu : (nu.type ?? 'notUpdated') }
+  if (!res.updated || !Object.prototype.hasOwnProperty.call(res.updated, id)) {
+    return { ok: false, reason: 'calendar/missing-updated-entry' }
+  }
+  return { ok: true }
+}
+
+/** 删事件：实测可用（`destroyed` 包含该 id）。 */
+export async function destroyEvent(accountId: Id, id: Id): Promise<{ ok: boolean; reason?: string }> {
+  const res = await one<{ destroyed?: Id[] | null; notDestroyed?: Record<string, { type?: string } | string> | null }>(
+    accountId,
+    'CalendarEvent/set',
+    { destroy: [id] },
+  )
+  const nd = res.notDestroyed?.[id]
+  if (nd) return { ok: false, reason: typeof nd === 'string' ? nd : (nd.type ?? 'notDestroyed') }
+  if (!Array.isArray(res.destroyed) || !res.destroyed.includes(id)) {
+    return { ok: false, reason: 'calendar/missing-destroyed-entry' }
+  }
+  return { ok: true }
 }
 
 export async function createEvent(accountId: Id, e: NewEvent): Promise<{ ok: boolean; id?: Id; reason?: string }> {
