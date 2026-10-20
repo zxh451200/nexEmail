@@ -58,6 +58,7 @@ import {
 import { changesFound } from './changes'
 import { failedUpdateIds } from './keywords'
 import { subtreeScopeIds } from './folders'
+import { hasHit, splitHighlight } from './highlight'
 import { probeTokenFrom, searchIndexVerdict } from './searchprobe'
 import type { ThreadEmailInput, ThreadRow } from './threads'
 import { buildThreadTrees, threadRows } from './threads'
@@ -713,6 +714,22 @@ export default function MailPage() {
     })
   }
 
+  const keywordForHighlight = filters.keyword.trim()
+  const highlighted = (text: string): React.ReactNode => {
+    if (!keywordForHighlight) return text
+    const parts = splitHighlight(text, keywordForHighlight)
+    if (!hasHit(parts)) return text
+    return parts.map((part, i) =>
+      part.hit ? (
+        <mark key={i} className="rounded bg-primary/20 px-0.5 text-foreground">
+          {part.text}
+        </mark>
+      ) : (
+        <span key={i}>{part.text}</span>
+      ),
+    )
+  }
+
   const columns: Column<ThreadRow>[] = [
     {
       key: 'subject',
@@ -734,7 +751,7 @@ export default function MailPage() {
                 reading ? 'border-s-2 border-primary bg-primary/10 text-primary' : unread ? 'font-medium text-foreground' : 'text-muted-foreground',
               )}
             >
-              {e?.subject || t('mail.list.noSubject')}
+              {highlighted(e?.subject || t('mail.list.noSubject'))}
             </span>
             {r.collapsedCount > 0 ? (
               <span className="num shrink-0 rounded-full bg-muted px-1.5 text-[11px] text-muted-foreground">{r.collapsedCount + 1}</span>
@@ -779,7 +796,7 @@ export default function MailPage() {
         const snippet = snippetFrom(e, LIST_SNIPPET_CHARS)
         if (!snippet) return null
         return (
-          <span className={cn('line-clamp-1', r.primaryEmailId === openEmailId ? 'text-primary' : 'text-muted-foreground')}>{snippet}</span>
+          <span className={cn('line-clamp-1', r.primaryEmailId === openEmailId ? 'text-primary' : 'text-muted-foreground')}>{highlighted(snippet)}</span>
         )
       },
     },

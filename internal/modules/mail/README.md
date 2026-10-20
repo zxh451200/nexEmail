@@ -201,7 +201,7 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 - 现有搜索走 `Email/query.filter.text`（白名单内），高级筛选复用同一组条件：`from` / `after` / `before` / `notKeyword:\Seen` / `hasAttachment`；摘要用服务器返回的 `preview`。
 - **结果为空时不要直接说"没有匹配"**：本机实测过一台 Stalwart 对确实匹配的值回空 `ids` 且零错误（假阴性），这和"真没有邮件"长得一模一样。所以客户端在"搜索无结果且文件夹非空"时做一次**活体探针**：取本文件夹里真实存在的一封邮件，用其主题里最长的字母词再搜一次；搜不到才提示「这台服务器的搜索索引可能尚未建好」。每个 (账号, 文件夹) 只探一次，探针失败不打扰用户。
 - 纯逻辑在 `web/src/pages/mail/searchprobe.ts`（`probeTokenFrom` / `searchIndexVerdict`），闸在 `searchprobe.test.ts`；浏览器负控制：把 mock 的全文搜索改成恒空，提示条立刻出现，恢复后消失。
-- 仍欠：**在正常模式实例上确认命中语义**（见上文的"还没验到的"），以及命中词高亮（需要服务器给出命中位置，当前协议不提供，只能客户端在 `preview` 里找子串，属于体验增强）。
+- 命中语义已在正常模式实例上验过（`text/subject/body/from/after` 全命中）。**高亮**：协议不给命中位置，所以只在已拿到的主题/摘要里按**字面**找关键词（`highlight.ts` 的 `splitHighlight`，大小写不敏感、regex 元字符不生效、无命中不标），闸在 `highlight.test.ts`；浏览器正负控制：搜「排期」出现 1 个 `<mark>`，搜不存在的词 0 个。
 
 ## 目录同步（走管理面对象，不再走 SCIM）
 
