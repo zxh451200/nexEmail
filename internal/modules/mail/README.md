@@ -220,6 +220,15 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 
 **结论**：日历的读/建/查已经可用，字段名有几处反直觉（`recurrenceRule` 单数、`participants` 形状），做界面时照上表；**联系人的邮箱/电话字段存了读不回，不能当真**——要么先查清正确属性名，要么界面只展示能读回的字段；配额不可用。
 
+### 三期：日历页（2026-10-21 落地，范围刻意很小）
+
+- 路由 `/mail/calendar`（`perm: mail:use`，菜单图标 `CalendarDays`）：列出**未来 30 天**的日程，按天分组、按开始时间排序。
+- 新建事件：标题 + 日期 + 开始时间 + 时长（30 分钟 / 1 / 2 小时 / 整天）；写进**默认日历**，`timeZone` 用浏览器本地时区，`start` 发墙上时间（与实测一致）。
+- 能力门控：session 没有 `urn:ietf:params:jmap:calendars` 就显示"这台服务器没有提供日历能力"，不硬拼。
+- **不做**（不是漏了）：编辑、删除、提醒、参与人写回、重复规则编辑——这些都没在真实服务器上验证过；界面上有一句明说。`recurrenceRule` 只做**展示**（有就显示一个重复标记）。
+- 纯逻辑（时长解析、按天分组、时间标签、表单校验、日历名挑选）在 `calendarView.ts`，闸在 `calendar.test.ts`（7 条）；JMAP 调用在 `calendar.ts`，能力 URN 由 `jmap.ts` 的 `METHOD_CAP` 映射。mock 补了 `Calendar/get`、`CalendarEvent/query|get|set`，并**照演**"复数 `recurrenceRules` 被拒"这条实测行为。
+- 浏览器验证（mock）：页面渲染出种子事件（周会 10:00–11:00，默认日历 · Asia/Shanghai）、新建事件后列表立刻出现、零 pageerror。
+
 ## 目录同步（走管理面对象，不再走 SCIM）
 
 **SCIM 实测是企业版专属**：本地 0.16.26 社区版上 `GET /scim/v2/Users` 就返回 403 `SCIM provisioning is only available in the Enterprise edition`（写操作根本没机会走到），域对象上还带 `allowScimProvisioning:false`。所以目录同步**不能**依赖 SCIM，现在改成直接操作管理面对象（`x:Account` 的 `credentials`）：

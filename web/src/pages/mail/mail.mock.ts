@@ -588,6 +588,29 @@ let vacation: VacationResponse = {
   textBody: '我目前正在休假，回来后尽快回复。',
 }
 
+/* ---- 日历（三期）：形状照 2026-10-21 实测：Event 的 @type、calendarIds 映射、
+   start 是墙上时间、duration 是 ISO 8601、重复规则字段名是单数 recurrenceRule ---- */
+const CALENDAR_ID = 'cal-default'
+let calendarSeq = 0
+const calendarEvents: Array<Record<string, unknown>> = []
+function seedCalendarEvent() {
+  const d = new Date()
+  d.setDate(d.getDate() + 1)
+  d.setHours(10, 0, 0, 0)
+  const p = (n: number) => String(n).padStart(2, '0')
+  calendarEvents.push({
+    id: `ce-${(calendarSeq += 1)}`,
+    uid: `uid-${calendarSeq}`,
+    '@type': 'Event',
+    calendarIds: { [CALENDAR_ID]: true },
+    title: '周会',
+    start: `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T10:00:00`,
+    duration: 'PT1H',
+    timeZone: 'Asia/Shanghai',
+  })
+}
+seedCalendarEvent()
+
 let stateSeq = 0
 const nextState = () => `s${(stateSeq += 1)}`
 let mailboxesState = nextState()
@@ -827,6 +850,45 @@ function dispatch(method: string, args: Record<string, unknown>, batch: Batch): 
     }
     case 'VacationResponse/get': {
       return { accountId, state: mailboxesState, list: [vacation] }
+    }
+    case 'Calendar/get': {
+      return {
+        accountId,
+        state: 'cal',
+        list: [{ id: CALENDAR_ID, name: '默认日历', description: null, color: null, isDefault: true, isVisible: true, isSubscribed: true }],
+        notFound: [],
+      }
+    }
+    case 'CalendarEvent/query': {
+      const filter = (args.filter ?? {}) as Record<string, unknown>
+      const after = typeof filter.after === 'string' ? Date.parse(filter.after) : Number.NEGATIVE_INFINITY
+      const before = typeof filter.before === 'string' ? Date.parse(filter.before) : Number.POSITIVE_INFINITY
+      const ids = calendarEvents
+        .filter((e) => {
+          const t = Date.parse(String(e.start ?? ''))
+          return !Number.isNaN(t) && t >= after && t <= before
+        })
+        .map((e) => String(e.id))
+      return { accountId, queryState: 'cal', canCalculateChanges: false, position: 0, ids }
+    }
+    case 'CalendarEvent/get': {
+      const ids = Array.isArray(args.ids) ? (args.ids as string[]) : null
+      const list = calendarEvents.filter((e) => (ids ? ids.includes(String(e.id)) : true))
+      return { accountId, state: 'cal', list, notFound: [] }
+    }
+    case 'CalendarEvent/set': {
+      const create = (args.create ?? {}) as Record<string, Record<string, unknown>>
+      const created: Record<string, unknown> = {}
+      for (const [alias, body] of Object.entries(create)) {
+        // 复数的 recurrenceRules 在真机上会被拒；mock 照演，别让本地练出假支持
+        if (body.recurrenceRules !== undefined) {
+          return { accountId, notCreated: { [alias]: { type: 'invalidProperties', description: 'Invalid property.', properties: ['recurrenceRules'] } } }
+        }
+        const id = `ce-${(calendarSeq += 1)}`
+        calendarEvents.push({ ...body, id, uid: `uid-${calendarSeq}` })
+        created[alias] = { id }
+      }
+      return { accountId, created, notCreated: {} }
     }
     case 'VacationResponse/set': {
       const create = args.create as Record<string, Partial<VacationResponse>> | undefined
@@ -1238,6 +1300,7 @@ defineMock([
         'urn:ietf:params:jmap:mail': {},
         'urn:ietf:params:jmap:submission': { maxSendSize: 20_971_520, supportedEmailExtensions: [] },
         'urn:ietf:params:jmap:vacationresponse': {},
+        'urn:ietf:params:jmap:calendars': {},
       },
       accounts: {
         [ACCOUNT_ID]: {
@@ -1246,13 +1309,14 @@ defineMock([
           isPersonal: true,
           isDelegated: false,
           quota: 5 * 1024 * 1024 * 1024,
-          accountCapabilities: { 'urn:ietf:params:jmap:mail': {}, 'urn:ietf:params:jmap:submission': {}, 'urn:ietf:params:jmap:vacationresponse': {} },
+          accountCapabilities: { 'urn:ietf:params:jmap:mail': {}, 'urn:ietf:params:jmap:submission': {}, 'urn:ietf:params:jmap:vacationresponse': {}, 'urn:ietf:params:jmap:calendars': {} },
         },
       },
       primaryAccounts: {
         'urn:ietf:params:jmap:mail': ACCOUNT_ID,
         'urn:ietf:params:jmap:submission': ACCOUNT_ID,
         'urn:ietf:params:jmap:vacationresponse': ACCOUNT_ID,
+        'urn:ietf:params:jmap:calendars': ACCOUNT_ID,
       },
       state: mailboxesState,
     }),

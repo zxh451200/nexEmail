@@ -47,8 +47,14 @@ export const CAP_CORE = 'urn:ietf:params:jmap:core'
 export const CAP_MAIL = 'urn:ietf:params:jmap:mail'
 export const CAP_SUBMISSION = 'urn:ietf:params:jmap:submission'
 export const CAP_VACATION = 'urn:ietf:params:jmap:vacationresponse'
+export const CAP_CALENDARS = 'urn:ietf:params:jmap:calendars'
+export const CAP_CONTACTS = 'urn:ietf:params:jmap:contacts'
 
 const METHOD_CAP: Record<string, string> = {
+  Calendar: CAP_CALENDARS,
+  CalendarEvent: CAP_CALENDARS,
+  AddressBook: CAP_CONTACTS,
+  ContactCard: CAP_CONTACTS,
   Core: CAP_CORE,
   Blob: CAP_CORE,
   PushSubscription: CAP_CORE,

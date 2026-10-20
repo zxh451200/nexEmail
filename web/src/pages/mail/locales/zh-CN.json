@@ -282,6 +282,33 @@
       "systemNote": "收件箱、已发送、草稿、垃圾邮件、已删除这几类系统文件夹不在这里管理。",
       "mailNotCleared": "有 {{n}} 封邮件没能删掉，文件夹先留着了",
       "deleteTooMany": "这个文件夹里的邮件太多（超过 5000 封），只清了前面一部分，邮箱没有删掉"
+    },
+    "calendar": {
+      "menu": "日历",
+      "description": "未来 {{days}} 天的日程",
+      "create": "新建事件",
+      "unsupported": "这台服务器没有提供日历能力",
+      "unsupportedHint": "会话文档里没有 urn:ietf:params:jmap:calendars，只能等上游开启。",
+      "loading": "正在读取日程…",
+      "failed": "读取日程失败，请稍后重试",
+      "failedReason": "没有建成：{{reason}}",
+      "empty": "未来 {{days}} 天没有日程",
+      "emptyHint": "点右上角「新建事件」加一个。",
+      "untitled": "（无标题）",
+      "scopeNote": "当前只支持查看与新建：编辑、删除、提醒都还没在真实服务器上验证过，所以不提供。",
+      "fieldTitle": "标题",
+      "fieldDate": "日期",
+      "fieldTime": "开始时间",
+      "fieldDuration": "时长",
+      "minutes": "{{n}} 分钟",
+      "hours": "{{n}} 小时",
+      "oneDay": "一整天",
+      "calendarNote": "会写进默认日历：{{name}}",
+      "cancel": "取消",
+      "save": "保存",
+      "created": "事件已创建",
+      "needTitle": "标题不能为空",
+      "needWhen": "日期和时间都要填"
     }
   }
 }

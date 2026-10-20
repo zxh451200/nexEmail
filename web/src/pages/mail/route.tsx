@@ -19,6 +19,13 @@ export const routes: ModuleRoute[] = [
     menu: { title: 'mail.menu', icon: 'Mail', order: 110, group: 'content' },
   },
   {
+    // 日历：只打 /mail/jmap（Calendar* 方法），所以与 /mail 同权限
+    path: 'mail/calendar',
+    component: lazy(() => import('./CalendarPage')),
+    perm: 'mail:use',
+    menu: { title: 'mail.calendar.menu', icon: 'CalendarDays', order: 111, group: 'content' },
+  },
+  {
     path: 'mail/setup',
     component: lazy(() => import('./ClientSetupPage')),
     perm: 'mail:view',

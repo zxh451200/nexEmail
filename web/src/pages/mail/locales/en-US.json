@@ -282,6 +282,33 @@
       "systemNote": "Inbox, Sent, Drafts, Junk and Trash are system folders and are not managed here.",
       "mailNotCleared": "{{n}} message(s) could not be deleted, so the folder was kept",
       "deleteTooMany": "This folder holds too many messages (over 5000); only part was cleared, so the folder was not deleted"
+    },
+    "calendar": {
+      "menu": "Calendar",
+      "description": "Your next {{days}} days",
+      "create": "New event",
+      "unsupported": "This server does not offer calendar support",
+      "unsupportedHint": "The session document has no urn:ietf:params:jmap:calendars, so there is nothing to show.",
+      "loading": "Loading events…",
+      "failed": "Could not load events. Please try again.",
+      "failedReason": "Not created: {{reason}}",
+      "empty": "Nothing scheduled in the next {{days}} days",
+      "emptyHint": "Use “New event” to add one.",
+      "untitled": "(no title)",
+      "scopeNote": "Viewing and creating only: editing, deleting and reminders have not been verified against a real server, so they are not offered.",
+      "fieldTitle": "Title",
+      "fieldDate": "Date",
+      "fieldTime": "Start time",
+      "fieldDuration": "Duration",
+      "minutes": "{{n}} min",
+      "hours": "{{n}} h",
+      "oneDay": "All day",
+      "calendarNote": "Will be written to the default calendar: {{name}}",
+      "cancel": "Cancel",
+      "save": "Save",
+      "created": "Event created",
+      "needTitle": "Title cannot be empty",
+      "needWhen": "Date and time are both required"
     }
   }
 }
