@@ -160,7 +160,8 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 | `inMailbox` 递归性 | **不递归**：信在子级 `l` 里，`Email/query.filter.inMailbox=父id` 回 `ids:[]`。「连同子文件夹一起看/一起搜」得由客户端先收集后代 id 再发 `inMailbox:[…]`（数组），上游不会替你做 |
 | Sieve 写脚本 | 方法名是 `SieveScript/set`（`Sieve/set` 仍 `unknownMethod`）。create **只认 `{name, blobId}`**：带 `active` 直接 `notCreated:{sv:{type:"invalidProperties",properties:["active"]}}`。激活走顶层 `activate:["<id>"]`（也接受同批 `#别名`），`deactivate`、`destroy` 都接受且不报错 |
 | Sieve 激活状态怎么读 | 读不到。`SieveScript/get` 即使显式要 `active`/`size`/`totalSize`，也只回 `{id,name,blobId}`；`activate` 调用前后 `newState` 都不变。**「过滤器真的生效了吗」这条在本机上无法证实**，要靠真实收到一封信看它落进哪个邮箱，或在正常模式实例上复验 |
-| 邮件搜索 | **这台机器验不了，不等于 Stalwart 不能搜**。不带 filter 与 `inMailbox` 都能命中刚建的那封；而 `subject`/`body`/`from`/`after`（值都确实匹配）**一律 `ids:[]` 且零错误、`canCalculateChanges:true`**——空结果长得和"没有匹配"一模一样，是最坏的一类假阴性。另外筛选名白名单里没有 `textBody`，也没有 `collation`（都回 `unsupportedFilter`）。二期做搜索前必须先在正常模式实例上复验这一行 |
+| 邮件搜索 | **可用**（2026-10-20 在正常模式实例上复验）：`text`/`subject`/`body`/`from`/`after` 对刚建的那封邮件**全部命中**。此前 recovery store 上"一律 `ids:[]` 且零错误"是那台机器**索引没建好**的假象（见下方"取证环境与教训"）。`textBody` 与 `collation` 这两个**名字**确实不在白名单（`unsupportedFilter`），别用 |
+| 普通账号数据面 | **正常模式下可用**（普通账号自己的 Basic 直接打 `/jmap/`）；recovery/钉住的管理员在正常模式下 401 |
 | `Email/copy` | 同账号内复制被直接拒：`invalidArguments`「From accountId is equal to fromAccountId」。跨文件夹搬邮件仍然只有 `Email/set.mailboxIds` 一条路 |
 | `inMailbox` 只认单值（2026-10-20 复测） | 给**数组**（哪怕只有一个元素）不是方法级错误，而是**整批 HTTP 400 `notRequest`**，`detail` 回显整个请求体。`inMailboxOtherThan` 反过来是接受数组的。所以「连同子文件夹一起看」只能一个邮箱发一条查询、客户端自己并结果，上游不会替你递归 |
 | 删非空邮箱（2026-10-20 复测） | `notDestroyed:{id:{type:"mailboxHasEmail",description:"Mailbox is not empty."}}`——**上游不会顺带把信删掉**。删文件夹的正确顺序是：先把它与后代里每个邮箱的信删干净（`Email/query inMailbox=<单个 id>` 分页扫 → `Email/set.destroy`），再一轮一层删邮箱（`mailboxHasChild`）。两件事都在 `MailboxManager.onDelete` 里 |
@@ -179,7 +180,7 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 
 `mail.mock.ts` 同步补了实测形状：`parentId` 支持同批 `#别名` 与真 id、父级不存在记进 `notCreated`、`destroy` 真的实现了并演 `mailboxHasChild`（**同一批里子级删了父级照样拒**）与 `mailboxHasEmail`（**非空邮箱删不掉**，以前 mock 会"顺手把信也删了"，等于替上游圆场）。删除流程因此是「先清邮件、再一轮一层删邮箱」，确认框**不再报封数**（那个数字只能来自缓存里的 `totalEmails`，轮询只告诉你有变化，拿它承诺当下事实一定会说谎），真实数字等删完再报。
 
-**界面刻意不做的三件事**（不是漏了）：① 有 `role` 的系统邮箱不进管理列表——删掉收件箱会把默认视图整个弄坏；② 不暴露 `role` 的写入口——上游确实允许改（实测写 `archive` 读回就是 `archive`），但它会改变客户端的系统视图语义，要不要开放得产品拍板，不该顺手放出去；③ 不提供「连同子文件夹一起看」——`inMailbox` 只认单值、给数组整批 400，要做只能一个子夹一条查询再在客户端合并分页，属于一次有明确取舍的独立改动，不在本批次里硬塞。
+**界面刻意不做的三件事**（不是漏了）：① 有 `role` 的系统邮箱不进管理列表——删掉收件箱会把默认视图整个弄坏；② 不暴露 `role` 的写入口——上游确实允许改（实测写 `archive` 读回就是 `archive`），但它会改变客户端的系统视图语义，要不要开放得产品拍板，不该顺手放出去；③ **「连同子文件夹一起看」已经提供**（2026-10-20 落地）：`inMailbox` 只认单值，所以是对范围内每个邮箱各发一条查询、客户端合并分页，范围上限 20 个邮箱，详见「二期：含子文件夹视图」一节。
 
 **两处 mock 自己撒谎、被真机闸/负控制抓出来的例子，留着当教材**：① `Mailbox/set.update` 恒回 `updated:{}`，客户端据此把一次真改名读成 `missing-updated-entry`；② 新加的"非空不许删"守卫第一版直接在 email 顶层找 `mailboxIds`，而 mock 的信是 `MockEmail`（在 `.fields` 里）——守卫于是从不触发，把真机必拒的删除在本地演成了成功。两次都是**先有一条对着真上游的闸或一次负控制**才暴露，不是靠读代码看出来的。
 
