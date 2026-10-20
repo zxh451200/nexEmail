@@ -204,6 +204,22 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 - 纯逻辑在 `web/src/pages/mail/searchprobe.ts`（`probeTokenFrom` / `searchIndexVerdict`），闸在 `searchprobe.test.ts`；浏览器负控制：把 mock 的全文搜索改成恒空，提示条立刻出现，恢复后消失。
 - 命中语义已在正常模式实例上验过（`text/subject/body/from/after` 全命中）。**高亮**：协议不给命中位置，所以只在已拿到的主题/摘要里按**字面**找关键词（`highlight.ts` 的 `splitHighlight`，大小写不敏感、regex 元字符不生效、无命中不标），闸在 `highlight.test.ts`；浏览器正负控制：搜「排期」出现 1 个 `<mark>`，搜不存在的词 0 个。
 
+### 三期前置：日历 / 联系人 / 配额 的数据面形状（2026-10-21 实测，正常模式 + 普通账号）
+
+会话的 `capabilities` 里如实 advertise 了：`calendars`、`contacts`、`quota`、`principals`、`filenode`、`sieve`、`emailpush`、`webpush-vapid`、`websocket`（账号级还多 `mail:share` 与 `urn:stalwart:jmap`——后者由代理的 session 改写摘掉）。
+
+| 对象 | 实测结论 |
+| --- | --- |
+| Calendar | 每个账号自带一个默认日历（名字形如 `Stalwart Calendar (user@domain)`，`isDefault:true`）。`Calendar/get` 回 `id/name/description/color/sortOrder/isSubscribed/isVisible/isDefault/includeInAvailability/defaultAlertsWithTime…` |
+| CalendarEvent 建 | `CalendarEvent/set.create` 可用：`{"@type":"Event", calendarIds:{<id>:true}, title, start:"YYYY-MM-DDTHH:MM:SS", duration:"PT1H", timeZone:"Asia/Shanghai"}` → 回 `created.{alias}.id`；读回带 `uid`、`updated`、`calendarIds` |
+| 事件字段的**名字** | `participants`（JSContact 形状）**可建可读回**；重复规则是 **`recurrenceRule`（单数，对象）**，写成 `recurrenceRules`（复数数组）会被 `notCreated.invalidProperties` 拒——这与 RFC 9553 的复数写法不同，**按这台服务器的实况写** |
+| CalendarEvent 查询 | `CalendarEvent/query` 可用；`filter:{after,before}` 的时间窗命中（实测 `after:2026-11-01T00:00:00Z` + `before:2026-12-01T00:00:00Z` 返回了窗口内的事件） |
+| 联系人 | 每个账号自带一个默认地址簿。`ContactCard/set.create` 用 `{addressBookIds, "@type":"Card", name:{full}, emails:[{address}], phones:[{number}]}` 能建成功，但 **`ContactCard/get` 即使显式请求也只回 `id/name/addressBookIds`——`emails`/`phones` 不见了**（疑似与 `parts` 那类"收下但丢掉"同源，未逐字段排查）；`organization` 直接被 `invalidProperties` 拒 |
+| ContactCard 查询 | `filter:{}` 返回全部 id；`filter:{text}` 与 `filter:{name}` 在实测的两张卡上**都返回空**——筛选名或索引待查，做联系人界面前必须先钉死这一点 |
+| Quota | `Quota/get` 回 **空列表**（社区版没有可读的配额对象），与后台"配额只是本地台账"的结论一致 |
+
+**结论**：日历的读/建/查已经可用，字段名有几处反直觉（`recurrenceRule` 单数、`participants` 形状），做界面时照上表；**联系人的邮箱/电话字段存了读不回，不能当真**——要么先查清正确属性名，要么界面只展示能读回的字段；配额不可用。
+
 ## 目录同步（走管理面对象，不再走 SCIM）
 
 **SCIM 实测是企业版专属**：本地 0.16.26 社区版上 `GET /scim/v2/Users` 就返回 403 `SCIM provisioning is only available in the Enterprise edition`（写操作根本没机会走到），域对象上还带 `allowScimProvisioning:false`。所以目录同步**不能**依赖 SCIM，现在改成直接操作管理面对象（`x:Account` 的 `credentials`）：

@@ -274,8 +274,10 @@ export default function MailPage() {
     return rest
   }, [filterCondition])
   useEffect(() => {
-    // 换文件夹/换账号就别把上一次的子树开关带过去
+    // 换文件夹/换账号时，子树开关与"索引可疑"结论都要重置：
+    // 探针是按 (账号, 文件夹) 判的，一个夹的瞬时失败不该污染其它夹。
     setIncludeSub(false)
+    setSearchSuspect(false)
   }, [mailboxId, accountId])
 
   // 搜索索引的活体探针：本机实测过"对确实匹配的值返回空且不报错"的服务器。
@@ -319,27 +321,35 @@ export default function MailPage() {
     queryKey: ['mail', 'subtree', accountId, mailboxId, scope.ids, baseCondition, page],
     enabled: !!accountId && subEnabled,
     queryFn: async () => {
+      // 每个邮箱各查一页；collapseThreads 用默认（true），返回的是**每线程一条代表信**，
+      // 分页单位因此与普通列表一致，不会出现"取 20 条却只渲染 6 行"。
       const per = await Promise.all(
         scope.ids.map((id) =>
-          queryEmails(
-            accountId!,
-            { ...(baseCondition ?? {}), inMailbox: id },
-            { position: 0, limit: page * PAGE_SIZE },
-            { collapseThreads: false },
-          ),
+          queryEmails(accountId!, { ...(baseCondition ?? {}), inMailbox: id }, { position: 0, limit: page * PAGE_SIZE }),
         ),
       )
       const ids = [...new Set(per.flatMap((r) => r.ids))]
       const total = per.reduce((n, r) => n + r.total, 0)
-      const list = ids.length
-        ? await getEmails(accountId!, ids, { properties: EMAIL_LIST_PROPERTIES, fetchBodyValues: false })
-        : []
       const timeOf = (e: Email) => {
         const t = Date.parse(e.receivedAt ?? e.sentAt ?? '')
         return Number.isNaN(t) ? 0 : t
       }
-      list.sort((a, b) => timeOf(b) - timeOf(a))
-      return { emails: list.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), total }
+      // 分批取：session 的 maxObjectsInGet（Stalwart 默认 500、mock 256）是硬上限，
+      // 子夹一多，一次取全部 id 会整批被拒。
+      const list: Email[] = []
+      for (let i = 0; i < ids.length; i += 200) {
+        const chunk = ids.slice(i, i + 200)
+        list.push(...(await getEmails(accountId!, chunk, { properties: EMAIL_LIST_PROPERTIES, fetchBodyValues: false })))
+      }
+      // 同一线程可能在多个子夹里各有一条代表信：按 threadId 去重，留最新的那封
+      const byThread = new Map<string, Email>()
+      for (const e of list) {
+        const key = e.threadId ?? e.id
+        const prev = byThread.get(key)
+        if (!prev || timeOf(e) > timeOf(prev)) byThread.set(key, e)
+      }
+      const merged = [...byThread.values()].sort((a, b) => timeOf(b) - timeOf(a))
+      return { emails: merged.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), total }
     },
   })
 
@@ -554,14 +564,14 @@ export default function MailPage() {
    * 侧栏未读角标的乐观增量：服务端要等下一轮轮询才回新数字，先本地加减让角标跟手。
    * 失败路径不手工回滚，直接 invalidate 邮箱列表拿服务端真值——回滚账目容易和"部分成功"打架。
    */
-  const bumpUnread = (deltas: Record<string, number>, sign = 1) => {
+  const bumpUnread = (deltas: Record<string, number>) => {
     if (!accountId || Object.keys(deltas).length === 0) return
     qc.setQueryData<Mailbox[]>(['mail', 'mailboxes', accountId], (old) => {
       if (!old) return old
       return old.map((mb) => {
         const d = deltas[mb.id]
         if (!d) return mb
-        return { ...mb, unreadEmails: Math.max(0, (mb.unreadEmails ?? 0) + sign * d) }
+        return { ...mb, unreadEmails: Math.max(0, (mb.unreadEmails ?? 0) + d) }
       })
     })
   }
@@ -599,14 +609,17 @@ export default function MailPage() {
       toast.error(t('mail.toast.markFailed', { total: ids.length }))
       return
     }
-    // 乐观更新角标：只对"读/未读真的翻转了"的邮件计数（已读再标已读不该往下掉）
-    const nowSeen = patch['\Seen'] === true
-    const deltaRows = targets.map((id) => {
-      const e = emailById.get(id) ?? threadCache[id]
-      return { id, mailboxIds: e?.mailboxIds, keywords: known.get(id) }
-    })
-    const deltas = unreadDeltaByMailbox(deltaRows, targets, nowSeen)
-    bumpUnread(deltas)
+    // 乐观更新角标：**只有这次 patch 真的动了读/未读**才算，而且只对"状态真的翻转"的邮件计数。
+    // 标星（\Flagged）之类的 patch 不含 \Seen，照着 nowSeen=false 去算会把已读邮件当成未读、角标反而 +1。
+    const touchesSeen =
+      Object.prototype.hasOwnProperty.call(patch, '\\Seen') || Object.prototype.hasOwnProperty.call(patch, '$seen')
+    if (touchesSeen) {
+      const deltaRows = targets.map((id) => {
+        const e = emailById.get(id) ?? threadCache[id]
+        return { id, mailboxIds: e?.mailboxIds, keywords: known.get(id) }
+      })
+      bumpUnread(unreadDeltaByMailbox(deltaRows, targets, patch['\\Seen'] === true))
+    }
     let res: SetResponseLike
     try {
       res = await setEmailKeywords(accountId, byId)

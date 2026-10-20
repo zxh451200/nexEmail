@@ -35,9 +35,10 @@ export function stripApiBase(pathOrUrl: string, base: string | undefined): strin
     // 不是合法 URL 就按路径处理
   }
   const root = apiBasePath(base)
-  if (root !== '/' && pathWithSearch.startsWith(root)) {
+  // 必须按**路径段**匹配：`/api/v10/...` 不能被 `/api/v1` 当成自己的前缀吃掉
+  if (root !== '/' && (pathWithSearch === root || pathWithSearch.startsWith(root + '/'))) {
     const rest = pathWithSearch.slice(root.length)
-    return rest === '' ? '/' : rest.startsWith('/') ? rest : '/' + rest
+    return rest === '' ? '/' : rest
   }
   return pathWithSearch
 }

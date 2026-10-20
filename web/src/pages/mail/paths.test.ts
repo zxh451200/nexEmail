@@ -28,3 +28,9 @@ test('结尾斜杠与空串等边界', () => {
   assert.equal(apiBasePath(undefined), '/api/v1')
   assert.equal(stripApiBase('/api/v1', '/api/v1'), '/')
 })
+
+test('前缀按路径段匹配：/api/v10 不会被 /api/v1 吃掉', () => {
+  assert.equal(stripApiBase('/api/v10/mail/jmap', '/api/v1'), '/api/v10/mail/jmap')
+  assert.equal(stripApiBase('/api/v1x', '/api/v1'), '/api/v1x')
+  assert.equal(stripApiBase('/api/v1/mail/jmap', '/api/v1'), '/mail/jmap')
+})

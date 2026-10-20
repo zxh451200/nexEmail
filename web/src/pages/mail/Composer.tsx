@@ -269,14 +269,16 @@ export function Composer({
   }, [accountId, html, text, subject, to, cc, bcc, attachments, seed.replyTo, seed.keywords, draftsMailboxId, fromAddress, includeQuote, quote.html, quote.text])
 
   /** 自动保存：debounce 900ms；失败置 error 态，用户可手动重试 */
+  // 定时器里必须调**最新**的 doSave：它的依赖里有正文/收件人等内容，
+  // 直接闭包会一直用开窗那一帧的版本——自动保存写进去的是打开时的内容。
+  const doSaveRef = useRef<((auto: boolean) => Promise<Id | null>) | null>(null)
   const scheduleSave = useCallback(() => {
     if (!open || !accountId) return
     dirtyRef.current = true
     if (saveTimer.current) window.clearTimeout(saveTimer.current)
     saveTimer.current = window.setTimeout(() => {
-      void doSave(true)
+      void doSaveRef.current?.(true)
     }, AUTOSAVE_MS)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, accountId])
 
   /**
@@ -444,6 +446,8 @@ export function Composer({
     if (fileRef.current) fileRef.current.value = ''
   }
 
+  doSaveRef.current = doSave
+
   const onSend = async () => {
     if (!accountId) return
     if (!to.length && !cc.length && !bcc.length) {
@@ -545,9 +549,15 @@ export function Composer({
       onOpenChange(true)
       return
     }
-    if (!dirtyRef.current || saveState === 'saved') {
+    // 只看"有没有未保存的改动"。saveState==='saved' 不能作为放行条件：
+    // 保存完成后再输入，dirty 已置位而 saveState 还没翻，直接关窗就丢这段编辑。
+    if (!dirtyRef.current) {
       onOpenChange(false)
       return
+    }
+    if (saveTimer.current) {
+      window.clearTimeout(saveTimer.current)
+      saveTimer.current = null
     }
     // 关窗前真的把最后一版存进草稿箱；**存不上就别悄悄关**——原来的写法是
     // `void doSave(true)` 之后立刻关窗，保存失败（网络/上游）时用户的内容连提示都没有就没了。

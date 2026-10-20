@@ -116,12 +116,22 @@ export default function MailboxManager({
       // 也不允许删还有子级的（`mailboxHasChild`），而且同批里先删子级救不了父级。
       // 所以顺序只能是：先把子树里每个邮箱的信清干净 → 再一轮一层删邮箱。
       const doomed = doomedMailboxIds(mailboxes, mb.id)
+      // **先扫完再删**：扫到上限之前不能动手，否则会出现"已经删了几千封、然后才说太多了没删"。
+      const scans: Array<{ ids: Id[] }> = []
       let truncated = false
-      let mailGone = 0
-      const mailFailures: string[] = []
       for (const boxId of doomed) {
         const scan = await emailIdsInMailbox(accountId, boxId)
         if (scan.truncated) truncated = true
+        scans.push({ ids: scan.ids })
+      }
+      if (truncated) {
+        onChanged([])
+        toast.warning(t('mail.folders.deleteTooMany'))
+        return
+      }
+      let mailGone = 0
+      const mailFailures: string[] = []
+      for (const scan of scans) {
         for (let i = 0; i < scan.ids.length; i += 50) {
           const chunk = scan.ids.slice(i, i + 50)
           const res = await destroyEmails(accountId, chunk)
@@ -134,13 +144,6 @@ export default function MailboxManager({
       if (mailFailures.length > 0) {
         onChanged([])
         toast.error(t('mail.folders.mailNotCleared', { n: mailFailures.length }))
-        return
-      }
-      // 扫到上限还没扫完：这时候去删邮箱**必然**被 mailboxHasEmail 拒，
-      // 报"还有邮件"会把原因指错（用户会以为自己刚删的信没生效）。直接说"太多了，没删"。
-      if (truncated) {
-        onChanged([])
-        toast.warning(t('mail.folders.deleteTooMany'))
         return
       }
       const failed: Array<{ id: Id; reason: string }> = []
