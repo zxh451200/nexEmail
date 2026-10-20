@@ -354,6 +354,9 @@ cd web && node --test src/pages/mail/
 | `changes.test.ts` | 轮询首帧的 `sinceState` 形状（必须**整键省略**）与增量字段名 `created`；两条负控制各自只红该红的那两条 |
 | `folders.test.ts` | 子树后序、一轮一层删除（同批先删子级救不了父级）、`parentId` 邻接、名称只挡纯空白（不发明没测过的规则） |
 | `paging.test.ts` | 批量扫描边界：整页/短页/触顶/重复 id/中途失败必须整体 reject；两个负控制 |
+| `searchprobe.test.ts` | 搜索为空时的探针词挑选与三态判定（ok / broken / inconclusive） |
+| `highlight.test.ts` | 命中高亮按字面切段：大小写不敏感、regex 元字符不生效、无命中不标 |
+| `paths.test.ts` | 路径归一化按 baseURL 的 **pathname** 剥前缀（相对 base / 绝对 base / 带 origin 的绝对地址 / 空串边界）——真代理点检抓到的 `/api/v1/api/v1/...` 就靠它防回归 |
 | `localekeys.test.ts` | `t('key',{…})` 的字面 key 在两份词典里都存在、占位符同名、`count` 复数解析、zh/en 键集合一致 |
 | `draft.test.ts` / `bodies.test.ts` / `threads.test.ts` / `keywords.test.ts` | 草稿载荷（`subParts`）、正文取法（`bodyValues` 恒空时走部件 blob）、按引用并线程、关键字判定 |
 | `stalwart-shapes.test.ts` | env-gated：把客户端产出的载荷真的发给上游。**没配 `NEXEMAIL_STALWART_*` 时它是 skip，skip ≠ 通过** |
