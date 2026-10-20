@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { applyKeywords, createdIdOf, dataPlaneFailureText, destroyOutcome, failedUpdateIds, deliverySummary, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, REASON_KEYS, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome, type DataPlaneErrorLike } from './keywords.ts'
+import { applyKeywords, createdIdOf, dataPlaneFailureText, destroyOutcome, failedUpdateIds, unreadDeltaByMailbox, deliverySummary, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, REASON_KEYS, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome, type DataPlaneErrorLike } from './keywords.ts'
 
 const idt = (k: string) => k
 
@@ -509,4 +509,20 @@ test('failedUpdateIds：notUpdated 里的按失败算，无关的 notUpdated 键
 
 test('failedUpdateIds：空请求不做任何推断', () => {
   assert.deepEqual(failedUpdateIds({}, []), [])
+})
+
+test('unreadDeltaByMailbox：未读→已读每个所在邮箱各 -1；已读再标已读不计数', () => {
+  type Row = { id: string; mailboxIds?: Record<string, boolean>; keywords?: Record<string, boolean> }
+  const emails: Row[] = [
+    { id: 'e1', mailboxIds: { a: true }, keywords: {} },
+    { id: 'e2', mailboxIds: { a: true, b: true }, keywords: { $seen: true } },
+    { id: 'e3', mailboxIds: { a: true }, keywords: { '\Seen': true } },
+  ]
+  assert.deepEqual(unreadDeltaByMailbox(emails, ['e1'], true), { a: -1 })
+  assert.deepEqual(unreadDeltaByMailbox(emails, ['e2', 'e3'], true), {}, '本来就是已读的不能把数字扣下去')
+  assert.deepEqual(unreadDeltaByMailbox(emails, ['e1', 'e2'], false), { a: 1, b: 1 }, 'e1 本来就是未读，标回未读是 no-op；e2 已读→未读按所在每个邮箱各 +1')
+})
+
+test('unreadDeltaByMailbox：找不到的 id 直接跳过，不瞎猜', () => {
+  assert.deepEqual(unreadDeltaByMailbox([], ['ghost'], true), {})
 })

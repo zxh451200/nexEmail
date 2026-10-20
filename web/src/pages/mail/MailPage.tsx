@@ -56,7 +56,7 @@ import {
   type SetResponseLike,
 } from './jmap'
 import { changesFound } from './changes'
-import { failedUpdateIds } from './keywords'
+import { failedUpdateIds, unreadDeltaByMailbox } from './keywords'
 import { subtreeScopeIds } from './folders'
 import { hasHit, splitHighlight } from './highlight'
 import { probeTokenFrom, searchIndexVerdict } from './searchprobe'
@@ -550,6 +550,22 @@ export default function MailPage() {
    * 所以每封邮件的当前关键字要先拿到；拿不到就不发（宁可可重试地报一次失败，
    * 也不发一张没底数的表过去把数据洗掉）。
    */
+  /**
+   * 侧栏未读角标的乐观增量：服务端要等下一轮轮询才回新数字，先本地加减让角标跟手。
+   * 失败路径不手工回滚，直接 invalidate 邮箱列表拿服务端真值——回滚账目容易和"部分成功"打架。
+   */
+  const bumpUnread = (deltas: Record<string, number>, sign = 1) => {
+    if (!accountId || Object.keys(deltas).length === 0) return
+    qc.setQueryData<Mailbox[]>(['mail', 'mailboxes', accountId], (old) => {
+      if (!old) return old
+      return old.map((mb) => {
+        const d = deltas[mb.id]
+        if (!d) return mb
+        return { ...mb, unreadEmails: Math.max(0, (mb.unreadEmails ?? 0) + sign * d) }
+      })
+    })
+  }
+
   const patchKeywords = async (ids: string[], patch: KeywordsPatch) => {
     if (!accountId || ids.length === 0) return
     const known = new Map<string, Record<string, boolean>>()
@@ -583,17 +599,30 @@ export default function MailPage() {
       toast.error(t('mail.toast.markFailed', { total: ids.length }))
       return
     }
+    // 乐观更新角标：只对"读/未读真的翻转了"的邮件计数（已读再标已读不该往下掉）
+    const nowSeen = patch['\Seen'] === true
+    const deltaRows = targets.map((id) => {
+      const e = emailById.get(id) ?? threadCache[id]
+      return { id, mailboxIds: e?.mailboxIds, keywords: known.get(id) }
+    })
+    const deltas = unreadDeltaByMailbox(deltaRows, targets, nowSeen)
+    bumpUnread(deltas)
     let res: SetResponseLike
     try {
       res = await setEmailKeywords(accountId, byId)
     } catch {
       // 整个请求都没回来（网络 / problem）：同样要说出来，别静默
+      await qc.invalidateQueries({ queryKey: ['mail', 'mailboxes', accountId] })
       await refresh()
       toast.error(t('mail.toast.markFailed', { total: ids.length }))
       return
     }
     await refresh()
     const failed = [...noBaseline, ...failedUpdateIds(res, targets)]
+    if (failed.length > 0) {
+      // 有失败就拿服务端真值把角标对齐（乐观值可能已经高了或低了）
+      void qc.invalidateQueries({ queryKey: ['mail', 'mailboxes', accountId] })
+    }
     if (failed.length === 0) return
     toast.error(
       failed.length >= ids.length

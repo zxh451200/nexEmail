@@ -371,6 +371,36 @@ export function failedUpdateIds(res: SetLike, requested: string[]): string[] {
   return requested.filter((id) => Object.prototype.hasOwnProperty.call(nu, id) || !updated.has(id))
 }
 
+/**
+ * 读/未读状态变化时，各邮箱未读数的增量（纯逻辑）。
+ *
+ * 侧栏角标来自 `Mailbox/get` 的缓存；服务端要等下一次轮询才会把新数字送回来。
+ * 乐观更新能让角标"立刻跟手"，但必须只对**真的发生了翻转**的邮件计数——
+ * 已读的再标已读不该让数字往下掉，一次操作里混合状态也要逐封算。
+ * 失败时调用方用相反的增量回滚（或直接 invalidate 拿服务端真值）。
+ */
+export function unreadDeltaByMailbox(
+  emails: Array<{ id: string; mailboxIds?: Record<string, boolean> | null; keywords?: Record<string, boolean> | null }>,
+  ids: string[],
+  nowSeen: boolean,
+): Record<string, number> {
+  const out: Record<string, number> = {}
+  const byId = new Map(emails.map((e) => [e.id, e]))
+  for (const id of ids) {
+    const e = byId.get(id)
+    if (!e) continue
+    const kw = e.keywords ?? {}
+    const wasSeen = kw['$seen'] === true || kw['\Seen'] === true
+    if (wasSeen === nowSeen) continue
+    const delta = nowSeen ? -1 : 1
+    for (const mb of Object.keys(e.mailboxIds ?? {})) {
+      if (e.mailboxIds?.[mb] !== true) continue
+      out[mb] = (out[mb] ?? 0) + delta
+    }
+  }
+  return out
+}
+
 export interface DestroyLike {
   destroyed?: unknown
   notDestroyed?: Record<string, unknown> | null

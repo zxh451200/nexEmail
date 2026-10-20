@@ -258,6 +258,10 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 修法：判据换成 **baseURL 的 pathname**（`web/src/pages/mail/paths.ts` 的 `apiBasePath`/`stripApiBase`），`jmap.ts` 与 `api.ts` 两处共用；闸在 `paths.test.ts`（相对 base / 绝对 base / 带 origin 的绝对路径 / 无前缀 / 空串边界），负控制：改回按字符串比，"绝对 base"那条立刻红。
 **教训**：这条只能靠"把真前端接到真代理上点一遍"发现——mock 的 session 本来就不带 `/api/v1` 前缀，所以它天生测不到这一段。
 
+### 侧栏未读角标：乐观更新 + 服务端真值兜底（2026-10-20）
+
+角标来自 `Mailbox/get` 的缓存，服务端要等下一轮轮询才回新数字。现在点开一封未读邮件时本地先把对应的每个邮箱 `unreadEmails` 减一，**只对"读/未读真的翻转了"的邮件计数**（已读再标已读不该往下掉，一封在多夹里要各减一）——纯逻辑在 `keywords.ts` 的 `unreadDeltaByMailbox`，闸在 `keywords.test.ts`。失败路径**不手工回滚账目**（会和"部分成功"打架），直接 invalidate 邮箱列表拿服务端真值。浏览器验证：点开一封未读后，侧栏未读数在 3 秒内从 5 变 4（不等 45 秒轮询）。
+
 ## 写入结果的判定口径（所有界面写操作共用一套）
 
 JMAP 的 set 方法**"调用成功"不等于"对象写成功"**：失败躺在 `notCreated` / `notUpdated` / `notDestroyed` 里，HTTP 与 methodResponses 照旧是 ok。更阴的是上游还会**静默忽略**——回 ok、成功键为空、失败键也为空，一封都没动（数据面实测过同款）。所以界面侧只认**证据**：
