@@ -57,7 +57,7 @@
       "unknownSender": "Unknown sender",
       "unknownRecipient": "Not filled in",
       "emptySearch": "No messages match “{{keyword}}”",
-      "shortcuts": "j/k move · x select · u unread · s star · r reply · / search"
+      "shortcuts": "j/k move · x select · Shift+click range · u unread · s star · r reply · / search"
     },
     "search": {
       "keyword": "Search subject or body",
@@ -147,7 +147,10 @@
       "externalTitle": "External sender",
       "externalBody": "This message came from {{domain}}, outside your domain. Be careful with links and attachments.",
       "spoofTitle": "Sender name and address do not match",
-      "spoofBody": "The display name claims your domain, but the message was sent from {{domain}} ({{address}})."
+      "spoofBody": "The display name claims your domain, but the message was sent from {{domain}} ({{address}}).",
+      "print": "Print",
+      "printBlocked": "The browser blocked the print window. Allow pop-ups and try again.",
+      "printDate": "Date"
     },
     "thread": {
       "collapsed": "{{count}} earlier message(s) in this thread",
@@ -199,6 +202,12 @@
       "signatureAttached": "Signature attached",
       "removeSignature": "Remove signature",
       "addSignatureBack": "Add signature back",
+      "forgotAttachmentTitle": "It looks like an attachment is missing",
+      "forgotAttachmentBody": "The subject or body mentions an attachment, but this message has none. Send anyway?",
+      "sendAnyway": "Send anyway",
+      "bodyFormat": "Body format",
+      "richText": "Rich text",
+      "plainText": "Plain text",
       "attachFailed": "{{n}} attachment(s) failed to upload — remove or retry them before sending",
       "closeUnsavedTitle": "Not saved to Drafts",
       "closeUnsavedBody": "The last save failed. Closing now will discard this edit. Close anyway?",

@@ -57,7 +57,7 @@
       "unknownSender": "未知发件人",
       "unknownRecipient": "未填写",
       "emptySearch": "没有匹配「{{keyword}}」的邮件",
-      "shortcuts": "j/k 移动 · x 选择 · u 未读 · s 星标 · r 回复 · / 搜索"
+      "shortcuts": "j/k 移动 · x 选择 · Shift+点击 连选 · u 未读 · s 星标 · r 回复 · / 搜索"
     },
     "search": {
       "keyword": "搜索主题或正文",
@@ -147,7 +147,10 @@
       "externalTitle": "外部发件人",
       "externalBody": "这封邮件来自本域之外的 {{domain}}，请谨慎点击链接和附件。",
       "spoofTitle": "发件人显示名与地址不一致",
-      "spoofBody": "显示名写的是本域地址，但实际发件域是 {{domain}}（{{address}}）。"
+      "spoofBody": "显示名写的是本域地址，但实际发件域是 {{domain}}（{{address}}）。",
+      "print": "打印",
+      "printBlocked": "浏览器拦截了打印窗口，请允许弹出窗口后重试",
+      "printDate": "时间"
     },
     "thread": {
       "collapsed": "同线程还有 {{count}} 封较早的邮件",
@@ -199,6 +202,12 @@
       "signatureAttached": "已带上签名",
       "removeSignature": "去掉签名",
       "addSignatureBack": "重新带上签名",
+      "forgotAttachmentTitle": "看起来忘了加附件",
+      "forgotAttachmentBody": "主题或正文提到了附件，但这封邮件还没有附件。仍要发送吗？",
+      "sendAnyway": "仍然发送",
+      "bodyFormat": "正文格式",
+      "richText": "富文本",
+      "plainText": "纯文本",
       "attachFailed": "有 {{n}} 个附件没传成功，先删掉或重试再发",
       "closeUnsavedTitle": "内容还没存进草稿箱",
       "closeUnsavedBody": "刚才保存失败了。现在关闭会丢失这次编辑，确定关闭吗？",

@@ -1,0 +1,24 @@
+/**
+ * 附件遗漏提醒的闸：中英文常见说法要命中，完全没提附件时不能乱弹确认。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { mentionsAttachment } from './composecheck.ts'
+
+test('中文常见说法命中', () => {
+  assert.equal(mentionsAttachment('周会资料', '附件是本周议程，请查收。'), true)
+  assert.equal(mentionsAttachment('合同', '详见附件。'), true)
+  assert.equal(mentionsAttachment('资料', '附上报价单一份。'), true)
+})
+
+test('英文常见说法命中', () => {
+  assert.equal(mentionsAttachment('Report', 'Please find attached the report.'), true)
+  assert.equal(mentionsAttachment('Invoice', 'See the attachment for details.'), true)
+  assert.equal(mentionsAttachment('Docs', 'Enclosed is the signed copy.'), true)
+})
+
+test('没提附件时不提醒', () => {
+  assert.equal(mentionsAttachment('会议纪要', '今天讨论了排期和人力。'), false)
+  assert.equal(mentionsAttachment('Hello', 'Let us meet tomorrow at 10.'), false)
+  assert.equal(mentionsAttachment('', ''), false)
+})

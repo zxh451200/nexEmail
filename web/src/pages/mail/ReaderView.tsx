@@ -19,6 +19,7 @@ import {
   MailOpen,
   MailX,
   Paperclip,
+  Printer,
   Reply,
   Star,
   CornerDownRight,
@@ -48,6 +49,9 @@ import {
 import { attachmentPartsOf, emlFileName, previewKind, previewTextTooLarge, type PreviewKind } from './attachments'
 import { headerRows, headerText } from './headers'
 import { senderRelation } from './sender'
+import { textToHtml } from './composebody'
+import { printHeaderHtml } from './print'
+import { buildMailDoc, sanitizeMailHtml } from './mailHtml'
 import { MailHtmlView } from './MailHtmlView'
 import { ThreadCollapse } from './ThreadCollapse'
 import { fetchEmailBody, getEmails } from './jmap'
@@ -320,6 +324,38 @@ export function ReaderView({
     }
   }
 
+  /**
+   * 新窗口打印：正文复用阅读区的清洗管线（远程图仍按未授权处理），
+   * 头部由我们自己的转义函数拼，不把主题/显示名当 HTML。
+   */
+  const printMail = () => {
+    if (!bodyQ.isSuccess) return
+    const source = body.html ? body.html : textToHtml(body.text)
+    const sanitized = sanitizeMailHtml(source, { loadRemoteImages: false, resolveCid })
+    const header = printHeaderHtml({
+      subject: email.subject || t('mail.list.noSubject'),
+      from: senderName,
+      to: addressesText(email.to, t('mail.list.unknownRecipient')),
+      date: formatFullDate(email.receivedAt, i18n.language),
+      labels: { from: t('mail.field.from'), to: t('mail.field.to'), date: t('mail.reader.printDate') },
+    })
+    const content = header + (sanitized.html || `<p>${t('mail.reader.emptyBody')}</p>`)
+    const doc = buildMailDoc(content).replace(
+      '</head>',
+      '<style>@media print{body{padding:0}header{margin-bottom:20px}}</style></head>',
+    )
+    const win = window.open('', '_blank')
+    if (!win) {
+      toast.error(t('mail.reader.printBlocked'))
+      return
+    }
+    win.document.open()
+    win.document.write(doc)
+    win.document.close()
+    win.focus()
+    win.setTimeout(() => win.print(), 200)
+  }
+
   return (
     <article
       className={cn(
@@ -459,6 +495,18 @@ export function ReaderView({
           >
             <Code2 className="me-1 h-4 w-4" aria-hidden="true" />
             <span className="hidden sm:inline">{t('mail.reader.headers')}</span>
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-11 md:h-9"
+            onClick={printMail}
+            disabled={!bodyQ.isSuccess}
+            aria-label={t('mail.reader.print')}
+          >
+            <Printer className="me-1 h-4 w-4" aria-hidden="true" />
+            <span className="hidden sm:inline">{t('mail.reader.print')}</span>
           </Button>
         </div>
       </header>

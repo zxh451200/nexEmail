@@ -20,6 +20,7 @@ import { FormLayout } from '@/framework/components/FormLayout'
 import { RichTextEditor } from '@/framework/components/RichTextEditor'
 import { Button } from '@/framework/ui/button'
 import { Input } from '@/framework/ui/input'
+import { Textarea } from '@/framework/ui/textarea'
 import { cn } from '@/lib/utils'
 import {
   createdIdOf,
@@ -37,6 +38,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import RecipientsInput from './RecipientsInput'
 import { saveDraft, sendFromDraft, type DraftPayload, type SetResponseLike } from './jmap'
 import { appendSignature, bodyHasSignature, signatureParts } from './signature'
+import { bodySource, textToHtml } from './composebody'
+import { mentionsAttachment } from './composecheck'
 
 const AUTOSAVE_MS = 900
 
@@ -195,6 +198,8 @@ export function Composer({
   const [includeQuote, setIncludeQuote] = useState(true)
   /** 用户对签名的选择；null = 按“草稿里是否已有签名”取默认值 */
   const [signatureChoice, setSignatureChoice] = useState<boolean | null>(null)
+  /** 纯文本编辑模式：编辑 text，发送时再转成转义后的 HTML */
+  const [plainText, setPlainText] = useState(false)
   const [saveState, setSaveState] = useState<ComposerSaveState>('idle')
   const [saveError, setSaveError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
@@ -230,6 +235,7 @@ export function Composer({
     setShowCcBcc(!!(seed.cc?.length || seed.bcc?.length))
     setIncludeQuote(true)
     setSignatureChoice(null)
+    setPlainText(false)
     draftIdRef.current = seed.draftEmailId ?? null
     stateRef.current = null
     dirtyRef.current = false
@@ -248,8 +254,9 @@ export function Composer({
     if (requireRecipients && !to.length && !cc.length && !bcc.length) return null
     const htmlPartId = 'alt-html'
     const textPartId = 'alt-text'
-    let htmlValue = html || (text ? `<div>${text.replace(/\r?\n/g, '<br>')}</div>` : '')
-    let textValue = text || htmlToText(html)
+    const source = bodySource(plainText, html, text, htmlToText)
+    let htmlValue = source.html
+    let textValue = source.text
     // 签名与引用一样在组装 payload 时并入：编辑器里不塞不可编辑的块，
     // 开关与实际发出去的内容严格一致。签名只取 textSignature 并转义，见 ./signature.ts。
     const signed = appendSignature(htmlValue, textValue, signature, includeSignature)
@@ -285,7 +292,7 @@ export function Composer({
       references: [...refs, ...mid],
       threadId: seed.replyTo?.threadId ?? null,
     }
-  }, [accountId, html, text, subject, to, cc, bcc, attachments, seed.replyTo, seed.keywords, draftsMailboxId, fromAddress, includeQuote, quote.html, quote.text, includeSignature, signature])
+  }, [accountId, html, text, subject, to, cc, bcc, attachments, seed.replyTo, seed.keywords, draftsMailboxId, fromAddress, includeQuote, quote.html, quote.text, includeSignature, signature, plainText])
 
   /** 自动保存：debounce 900ms；失败置 error 态，用户可手动重试 */
   // 定时器里必须调**最新**的 doSave：它的依赖里有正文/收件人等内容，
@@ -467,6 +474,21 @@ export function Composer({
 
   doSaveRef.current = doSave
 
+  const toggleBodyFormat = () => {
+    // 切换时把当前一侧的内容带过去，另一侧重新生成，避免把旧内容发出去。
+    // 切回富文本时清掉纯文本副本：之后编辑 HTML，payload 会重新从 HTML 推导 text，
+    // 不会把切换前那版纯文本当成另一份内容一起发出去。
+    if (plainText) {
+      setHtml(textToHtml(text))
+      setText('')
+    } else {
+      // HTML 是富文本模式的权威内容；只有它为真空时才保留已有的纯文本（例如纯文本草稿）。
+      setText(htmlToText(html) || text)
+    }
+    setPlainText((v) => !v)
+    scheduleSave()
+  }
+
   const onSend = async () => {
     if (!accountId) return
     if (!to.length && !cc.length && !bcc.length) {
@@ -488,6 +510,19 @@ export function Composer({
     if (!identityId) {
       toast.error(t('mail.compose.noIdentity'))
       return
+    }
+    // “见附件”却没有附件是最高频的发送事故；提醒一次，最终仍由用户决定。
+    const readyAttachments = attachments.filter((a) => a.state === 'done').length
+    if (readyAttachments === 0) {
+      const bodyText = plainText ? text : text || htmlToText(html)
+      if (mentionsAttachment(subject, bodyText)) {
+        const proceed = await confirm({
+          title: t('mail.compose.forgotAttachmentTitle'),
+          description: t('mail.compose.forgotAttachmentBody'),
+          confirmText: t('mail.compose.sendAnyway'),
+        })
+        if (!proceed) return
+      }
     }
     const payload = buildPayload(true)
     if (!payload) return
@@ -805,16 +840,57 @@ export function Composer({
         ) : null}
 
         <div className="flex min-h-0 flex-col gap-2">
-          <span className="text-xs font-medium text-muted-foreground">{t('mail.field.body')}</span>
-          <RichTextEditor
-            className="min-h-56"
-            value={html}
-            onChange={(v) => {
-              setHtml(v)
-              scheduleSave()
-            }}
-            placeholder={t('mail.compose.bodyPlaceholder')}
-          />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted-foreground">{t('mail.field.body')}</span>
+            <div role="group" aria-label={t('mail.compose.bodyFormat')} className="flex items-center gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 px-2 text-xs"
+                aria-pressed={!plainText}
+                onClick={() => {
+                  if (plainText) toggleBodyFormat()
+                }}
+              >
+                {t('mail.compose.richText')}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 px-2 text-xs"
+                aria-pressed={plainText}
+                onClick={() => {
+                  if (!plainText) toggleBodyFormat()
+                }}
+              >
+                {t('mail.compose.plainText')}
+              </Button>
+            </div>
+          </div>
+          {plainText ? (
+            <Textarea
+              className="min-h-56"
+              value={text}
+              onChange={(e) => {
+                setText(e.target.value)
+                scheduleSave()
+              }}
+              placeholder={t('mail.compose.bodyPlaceholder')}
+              aria-label={t('mail.compose.plainText')}
+            />
+          ) : (
+            <RichTextEditor
+              className="min-h-56"
+              value={html}
+              onChange={(v) => {
+                setHtml(v)
+                scheduleSave()
+              }}
+              placeholder={t('mail.compose.bodyPlaceholder')}
+            />
+          )}
         </div>
 
         <div className="flex flex-col gap-2">

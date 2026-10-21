@@ -58,6 +58,7 @@ import {
 } from './jmap'
 import { changesFound } from './changes'
 import { mailKeyAction, toggledSeen } from './keyboard'
+import { rangeSelection } from './selection'
 import { failedUpdateIds, unreadDeltaByMailbox } from './keywords'
 import { subtreeScopeIds } from './folders'
 import { hasHit, splitHighlight } from './highlight'
@@ -191,6 +192,8 @@ export default function MailPage() {
   const [oooOpen, setOooOpen] = useState(false)
   const listRef = useRef<HTMLDivElement | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
+  /** Shift 连选的锚点：上一次普通点击/连选落到的邮件 id */
+  const selectionAnchorRef = useRef<string | null>(null)
   const stateRef = useRef<{ email: string | null; mailbox: string | null }>({ email: null, mailbox: null })
   // 轮询掉线只报一次：每 45s 弹一条会把用户淹掉，且不告警就等于「界面不刷新」没人知道原因
   const pollDownRef = useRef(false)
@@ -890,6 +893,43 @@ export default function MailPage() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [isMobile, composerOpen, oooOpen, openEmailId, selected, emailById, threadCache, detail])
 
+  const visibleIds = useMemo(() => rows.map((r) => r.primaryEmailId), [rows])
+
+  /**
+   * Shift 连选：DataTable 只提供单行切换，框架区不能改；这里在列表容器的捕获阶段接管。
+   * 可点区域不止正文——复选框、卡片主体都能当目标；点到行内操作按钮则让它自己处理。
+   * 行 id 取最近的、包含 [data-mail-id] 的祖先，因此复选框与正文都能落到同一行。
+   */
+  const onListClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target instanceof HTMLElement ? e.target : null
+    if (!target || !listRef.current?.contains(target)) return
+    let rowEl: HTMLElement | null = target
+    let rowId: string | null = null
+    while (rowEl && listRef.current.contains(rowEl)) {
+      rowId = rowEl.querySelector('[data-mail-id]')?.getAttribute('data-mail-id') ?? null
+      if (rowId) break
+      rowEl = rowEl.parentElement
+    }
+    if (!rowId) return
+    if (!e.shiftKey) {
+      selectionAnchorRef.current = rowId
+      return
+    }
+    // 行内的星标、移动等按钮有自己的语义，Shift+点它们不当作连选。
+    const checkbox = target.closest('[role="checkbox"], input[type="checkbox"]')
+    if (!checkbox && target.closest('button, a, input, select, label')) return
+    e.preventDefault()
+    e.stopPropagation()
+    const range = rangeSelection(visibleIds, selectionAnchorRef.current, rowId)
+    setSelected((prev) => Array.from(new Set([...prev, ...range])))
+    selectionAnchorRef.current = rowId
+  }
+
+  // 换账号/文件夹/页/筛选后，上一屏的锚点就不该再参与本屏的区间计算。
+  useEffect(() => {
+    selectionAnchorRef.current = null
+  }, [accountId, mailboxId, page, filters, includeSub])
+
   const keywordForHighlight = filters.keyword.trim()
   const highlighted = (text: string): React.ReactNode => {
     if (!keywordForHighlight) return text
@@ -1001,7 +1041,7 @@ export default function MailPage() {
   ]
 
   const listNode = (
-    <div ref={listRef} className="flex min-h-0 flex-col gap-2">
+    <div ref={listRef} onClickCapture={onListClickCapture} className="flex min-h-0 flex-col gap-2">
       <FilterBar
         onSearch={() => {
           setPage(1)
