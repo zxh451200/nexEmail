@@ -333,7 +333,9 @@ JMAP 的 set 方法**"调用成功"不等于"对象写成功"**：失败躺在 `
 
 ## 一期显式不做
 
-Sieve 可视化规则编辑器、日历、JMAP Contacts（收件人补全走 `GET /mail/recipients`，读的是邮箱台账，不是后台用户表，见「权限码」一节）、S/MIME、多账号切换、PWA 离线、插件/主题、**邮件归档**、独立反病毒引擎、推送（既不下发 EventSource/WebSocket，`PushSubscription/set` 也在数据面被直接拒掉；列表靠轮询刷新）。
+Sieve 可视化规则编辑器、JMAP Contacts（**实测这版服务器的 `ContactCard/get` 读不回 `emails`/`phones`**，见三期实测表；收件人补全仍走 `GET /mail/recipients`，读的是邮箱台账，不是后台用户表，见「权限码」一节）、S/MIME、多账号切换、PWA 离线、插件/主题、**邮件归档**、独立反病毒引擎、推送（既不下发 EventSource/WebSocket，`PushSubscription/set` 也在数据面被直接拒掉；列表靠轮询刷新）。
+
+**日历已不在这个列表里**：三期已落地（列表/月视图、新建/编辑/删除、多日历、跨时区显示），实测形状与取舍见上文「三期」两节。
 
 社区版 Stalwart 的 `Tenant` 对象、Dashboard、告警、投递历史（Message delivery history）属 SELv2 付费面，因此：租户=Stalwart 域；**后台看不到投递队列**，排错需读 Stalwart 自身日志。
 
