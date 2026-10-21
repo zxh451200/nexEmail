@@ -58,7 +58,7 @@ import {
 } from './jmap'
 import { changesFound } from './changes'
 import { mailKeyAction, toggledSeen } from './keyboard'
-import { rangeSelection } from './selection'
+import { draggedSelection, rangeSelection } from './selection'
 import { failedUpdateIds, unreadDeltaByMailbox } from './keywords'
 import { subtreeScopeIds } from './folders'
 import { hasHit, splitHighlight } from './highlight'
@@ -97,6 +97,7 @@ function MailboxRail({
   onSelect,
   accountId,
   onChanged,
+  onDropEmail,
 }: {
   mailboxes: Mailbox[]
   activeId: Id | null
@@ -104,8 +105,10 @@ function MailboxRail({
   onSelect: (id: Id) => void
   accountId: Id | null
   onChanged: () => void
+  onDropEmail?: (ids: string[], mailboxId: Id) => void
 }) {
   const { t } = useTranslation()
+  const [dropTarget, setDropTarget] = useState<Id | null>(null)
   if (loading && mailboxes.length === 0) {
     return (
       <div className="flex flex-col gap-1 p-2">
@@ -128,6 +131,23 @@ function MailboxRail({
             type="button"
             onClick={() => onSelect(mb.id)}
             aria-current={active ? 'page' : undefined}
+            onDragOver={(e) => {
+              if (!onDropEmail) return
+              e.preventDefault()
+              e.dataTransfer.dropEffect = 'move'
+              setDropTarget(mb.id)
+            }}
+            onDragLeave={() => setDropTarget((cur) => (cur === mb.id ? null : cur))}
+            onDrop={(e) => {
+              if (!onDropEmail) return
+              e.preventDefault()
+              setDropTarget(null)
+              const raw =
+                e.dataTransfer.getData('application/x-nexmail-email') ||
+                e.dataTransfer.getData('text/plain')
+              const ids = [...new Set(raw.split(',').map((s) => s.trim()).filter(Boolean))]
+              if (ids.length > 0) onDropEmail(ids, mb.id)
+            }}
             className={cn(
               // 活动条始终占位（inactive 用透明边），切换文件夹时只有颜色换档，不会有位移
               'flex min-h-11 w-full items-center gap-2 rounded-lg border-s-2 px-3 py-2 text-start text-sm',
@@ -137,6 +157,7 @@ function MailboxRail({
                 : 'border-transparent text-foreground hover:bg-muted',
               // 上游真的回 parentId（实测），层级就照它缩；没有 parentId 的行不动
               mb.parentId ? 'ms-4' : '',
+              dropTarget === mb.id ? 'ring-2 ring-primary/60 ring-inset' : '',
             )}
           >
             {roleKey === 'mail.role.inbox' ? (
@@ -963,8 +984,17 @@ export default function MailPage() {
             {/* 阅读中的那封：一条 border-primary 活动条 + 淡底，内边距固定，换档时只换颜色 */}
             <span
               data-mail-id={r.primaryEmailId}
+              draggable
+              title={t('mail.list.dragHint')}
+              onDragStart={(e) => {
+                const ids = draggedSelection(selected, r.primaryEmailId)
+                if (!selected.includes(r.primaryEmailId)) setSelected(ids)
+                e.dataTransfer.setData('application/x-nexmail-email', ids.join(','))
+                e.dataTransfer.setData('text/plain', ids.join(','))
+                e.dataTransfer.effectAllowed = 'move'
+              }}
               className={cn(
-                'min-w-0 truncate rounded-e-full py-0.5 ps-2 pe-2 transition-colors motion-reduce:transition-none',
+                'min-w-0 cursor-grab truncate rounded-e-full py-0.5 ps-2 pe-2 transition-colors motion-reduce:transition-none active:cursor-grabbing',
                 reading ? 'border-s-2 border-primary bg-primary/10 text-primary' : unread ? 'font-medium text-foreground' : 'text-muted-foreground',
               )}
             >
@@ -1296,6 +1326,7 @@ export default function MailPage() {
             onSelect={(id) => { setMailboxId(id); setPage(1); setSelected([]) }}
             accountId={accountId}
             onChanged={onFoldersChanged}
+            onDropEmail={(ids, target) => void moveTo(ids, target)}
           />
         </details>
         {listNode}
@@ -1322,6 +1353,7 @@ export default function MailPage() {
             }}
             accountId={accountId}
             onChanged={onFoldersChanged}
+            onDropEmail={(ids, target) => void moveTo(ids, target)}
           />
         </aside>
         {/* 列表：玻璃面板包住 DataTable 自身的不透明卡片，形成前后两层 */}

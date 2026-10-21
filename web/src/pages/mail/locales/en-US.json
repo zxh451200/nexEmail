@@ -57,7 +57,8 @@
       "unknownSender": "Unknown sender",
       "unknownRecipient": "Not filled in",
       "emptySearch": "No messages match “{{keyword}}”",
-      "shortcuts": "j/k move · x select · Shift+click range · u unread · s star · r reply · / search"
+      "shortcuts": "j/k move · x select · Shift+click range · u unread · s star · r reply · / search",
+      "dragHint": "Drag to a folder to move"
     },
     "search": {
       "keyword": "Search subject or body",
@@ -202,6 +203,7 @@
       "signatureAttached": "Signature attached",
       "removeSignature": "Remove signature",
       "addSignatureBack": "Add signature back",
+      "dropFiles": "You can also drop files here",
       "forgotAttachmentTitle": "It looks like an attachment is missing",
       "forgotAttachmentBody": "The subject or body mentions an attachment, but this message has none. Send anyway?",
       "sendAnyway": "Send anyway",

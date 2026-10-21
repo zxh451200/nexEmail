@@ -3,9 +3,15 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { rangeSelection } from './selection.ts'
+import { draggedSelection, rangeSelection } from './selection.ts'
 
 const visible = ['a', 'b', 'c', 'd', 'e']
+
+test('拖拽已选中的邮件时整批移动；拖未选中的只移动这一封', () => {
+  assert.deepEqual(draggedSelection(['a', 'b'], 'a'), ['a', 'b'])
+  assert.deepEqual(draggedSelection(['a', 'b'], 'c'), ['c'])
+  assert.deepEqual(draggedSelection([], 'c'), ['c'])
+})
 
 test('向下连选：包含锚点与目标', () => {
   assert.deepEqual(rangeSelection(visible, 'b', 'd'), ['b', 'c', 'd'])

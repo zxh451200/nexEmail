@@ -894,7 +894,17 @@ export function Composer({
         </div>
 
         <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/20 px-3 py-2">
+          <div
+            className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/20 px-3 py-2"
+            onDragOver={(e) => {
+              e.preventDefault()
+              e.dataTransfer.dropEffect = 'copy'
+            }}
+            onDrop={(e) => {
+              e.preventDefault()
+              void onPickFiles(e.dataTransfer.files)
+            }}
+          >
             <Button
               type="button"
               variant="outline"
@@ -917,6 +927,7 @@ export function Composer({
             {maxAttachmentBytes ? (
               <span className="text-xs text-muted-foreground">{t('mail.compose.attachmentLimit', { limit: formatBytes(maxAttachmentBytes) })}</span>
             ) : null}
+            <span className="hidden text-xs text-muted-foreground md:inline">{t('mail.compose.dropFiles')}</span>
             {saveError ? <span className="num min-w-0 max-w-full truncate text-xs text-destructive">{saveError}</span> : null}
           </div>
           {attachments.length > 0 ? (

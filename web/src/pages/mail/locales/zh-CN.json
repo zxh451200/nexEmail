@@ -57,7 +57,8 @@
       "unknownSender": "未知发件人",
       "unknownRecipient": "未填写",
       "emptySearch": "没有匹配「{{keyword}}」的邮件",
-      "shortcuts": "j/k 移动 · x 选择 · Shift+点击 连选 · u 未读 · s 星标 · r 回复 · / 搜索"
+      "shortcuts": "j/k 移动 · x 选择 · Shift+点击 连选 · u 未读 · s 星标 · r 回复 · / 搜索",
+      "dragHint": "拖到左侧文件夹可移动"
     },
     "search": {
       "keyword": "搜索主题或正文",
@@ -202,6 +203,7 @@
       "signatureAttached": "已带上签名",
       "removeSignature": "去掉签名",
       "addSignatureBack": "重新带上签名",
+      "dropFiles": "也可以把文件拖到这里",
       "forgotAttachmentTitle": "看起来忘了加附件",
       "forgotAttachmentBody": "主题或正文提到了附件，但这封邮件还没有附件。仍要发送吗？",
       "sendAnyway": "仍然发送",
