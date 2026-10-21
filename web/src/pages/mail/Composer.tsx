@@ -11,7 +11,7 @@
  * · 发送：Email/set 建 draft → 同一批用 #创建id 引用 → EmailSubmission/set create。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Check, FileClock, Loader2, Paperclip, PenLine, Plus, Send, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Check, FileClock, Loader2, Minimize2, Paperclip, PenLine, Plus, Send, Trash2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useConfirm } from '@/framework/components/ConfirmDialog'
@@ -200,6 +200,8 @@ export function Composer({
   const [signatureChoice, setSignatureChoice] = useState<boolean | null>(null)
   /** 纯文本编辑模式：编辑 text，发送时再转成转义后的 HTML */
   const [plainText, setPlainText] = useState(false)
+  /** 最小化：对话框收起，但组件与状态保留，自动保存继续 */
+  const [minimized, setMinimized] = useState(false)
   const [saveState, setSaveState] = useState<ComposerSaveState>('idle')
   const [saveError, setSaveError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
@@ -236,6 +238,7 @@ export function Composer({
     setIncludeQuote(true)
     setSignatureChoice(null)
     setPlainText(false)
+    setMinimized(false)
     draftIdRef.current = seed.draftEmailId ?? null
     stateRef.current = null
     dirtyRef.current = false
@@ -243,6 +246,11 @@ export function Composer({
     setSaveError(null)
     setAttachments([])
   }, [open, seed])
+
+  // 父层把撰写框关掉（发送完成 / 主动关闭）后，最小化浮条也必须一起消失。
+  useEffect(() => {
+    if (!open) setMinimized(false)
+  }, [open])
 
   const hasBody = html.trim().length > 0 || text.trim().length > 0
 
@@ -474,6 +482,15 @@ export function Composer({
 
   doSaveRef.current = doSave
 
+  /** 最小化前先落盘；存不上就不收，让用户看到错误而不是把内容藏起来。 */
+  const minimize = async () => {
+    if (dirtyRef.current) {
+      await doSave(true)
+      if (dirtyRef.current) return
+    }
+    setMinimized(true)
+  }
+
   const toggleBodyFormat = () => {
     // 切换时把当前一侧的内容带过去，另一侧重新生成，避免把旧内容发出去。
     // 切回富文本时清掉纯文本副本：之后编辑 HTML，payload 会重新从 HTML 推导 text，
@@ -673,8 +690,9 @@ export function Composer({
   })()
 
   return (
+    <>
     <ResponsiveDialog
-      open={open}
+      open={open && !minimized}
       onOpenChange={onClose}
       title={draftIdRef.current ? t('mail.compose.titleDraft') : t('mail.compose.title')}
       size="xl"
@@ -682,6 +700,16 @@ export function Composer({
         <div className="flex w-full flex-wrap items-center gap-2">
           {saveBadge}
           <div className="ms-auto flex items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              className="h-11 md:h-9"
+              onClick={() => void minimize()}
+              disabled={!accountId || sending || saveState === 'saving'}
+            >
+              <Minimize2 className="me-1 h-4 w-4" aria-hidden="true" />
+              {t('mail.compose.minimize')}
+            </Button>
             <Button type="button" variant="outline" className="h-11 md:h-9" onClick={() => void doSave(false)} disabled={!accountId || sending}>
               {t('mail.compose.saveDraft')}
             </Button>
@@ -966,6 +994,32 @@ export function Composer({
         </div>
       </FormLayout>
     </ResponsiveDialog>
+    {minimized ? (
+      <div
+        role="region"
+        aria-label={t('mail.compose.minimized')}
+        className="fixed bottom-3 end-3 z-50 flex max-w-[min(92vw,420px)] items-center gap-2 rounded-xl border border-border bg-card p-2 shadow-lg"
+      >
+        <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+          {subject.trim() || t('mail.compose.title')}
+        </span>
+        {saveState === 'error' ? <span className="shrink-0 text-xs text-destructive">{t('mail.compose.saveFailed')}</span> : null}
+        <Button type="button" variant="outline" size="sm" className="h-11 md:h-9" onClick={() => setMinimized(false)} autoFocus>
+          {t('mail.compose.expand')}
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-11 w-11 md:h-9 md:w-9"
+          aria-label={t('mail.compose.close')}
+          onClick={() => onClose(false)}
+        >
+          <X className="h-4 w-4" aria-hidden="true" />
+        </Button>
+      </div>
+    ) : null}
+    </>
   )
 }
 
