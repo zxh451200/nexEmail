@@ -11,7 +11,7 @@
  * · 发送：Email/set 建 draft → 同一批用 #创建id 引用 → EmailSubmission/set create。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Check, FileClock, Loader2, Paperclip, Plus, Send, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Check, FileClock, Loader2, Paperclip, PenLine, Plus, Send, Trash2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useConfirm } from '@/framework/components/ConfirmDialog'
@@ -36,6 +36,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/framework/ui/select'
 import RecipientsInput from './RecipientsInput'
 import { saveDraft, sendFromDraft, type DraftPayload, type SetResponseLike } from './jmap'
+import { appendSignature, bodyHasSignature, signatureParts } from './signature'
 
 const AUTOSAVE_MS = 900
 
@@ -84,7 +85,7 @@ export interface ComposerSeed {
 }
 
 /** 一个可选的发件身份（Identity/get 的一项） */
-export type IdentityOption = { id: Id; name: string; email: string }
+export type IdentityOption = { id: Id; name: string; email: string; textSignature?: string | null }
 
 export interface ComposerProps {
   open: boolean
@@ -102,6 +103,8 @@ export interface ComposerProps {
   /** 发送成功后要把草稿从哪个邮箱移走（通常是已发送，或直接销毁） */
   sentMailboxId?: Id | null
   fromAddress: EmailAddress
+  /** 当前发件身份的签名原文（textSignature）；空串/缺省表示没有签名 */
+  signature?: string | null
   seed: ComposerSeed
   /** 保存/发送成功后回调（刷新列表） */
   onSettled?: () => void
@@ -174,6 +177,7 @@ export function Composer({
   onIdentityChange,
   maxAttachmentBytes,
   seed,
+  signature: signatureRaw,
   onSettled,
   onDraftChange,
 }: ComposerProps) {
@@ -189,6 +193,8 @@ export function Composer({
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
   /** 引用是否随这封一起发出去（回复 / 转发默认带上） */
   const [includeQuote, setIncludeQuote] = useState(true)
+  /** 用户对签名的选择；null = 按“草稿里是否已有签名”取默认值 */
+  const [signatureChoice, setSignatureChoice] = useState<boolean | null>(null)
   const [saveState, setSaveState] = useState<ComposerSaveState>('idle')
   const [saveError, setSaveError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
@@ -204,6 +210,13 @@ export function Composer({
   const writeChain = useRef<Promise<void>>(Promise.resolve())
 
   const quote = useMemo(() => buildQuote(seed.replyTo, (k, o) => t(k, o)), [seed.replyTo, t])
+  const signature = useMemo(() => signatureParts(signatureRaw), [signatureRaw])
+  // 续写草稿时，正文里已经存过签名（保存时签名是拼进 payload 的）→ 默认不再追加一份。
+  const signatureInSeed = useMemo(
+    () => bodyHasSignature(seed.html ?? '', seed.text ?? '', signature),
+    [seed.html, seed.text, signature],
+  )
+  const includeSignature = signature ? (signatureChoice ?? !signatureInSeed) : false
 
   // 打开时把初值灌进来（回复/转发/编辑草稿）
   useEffect(() => {
@@ -216,6 +229,7 @@ export function Composer({
     setText(seed.text ?? '')
     setShowCcBcc(!!(seed.cc?.length || seed.bcc?.length))
     setIncludeQuote(true)
+    setSignatureChoice(null)
     draftIdRef.current = seed.draftEmailId ?? null
     stateRef.current = null
     dirtyRef.current = false
@@ -236,6 +250,11 @@ export function Composer({
     const textPartId = 'alt-text'
     let htmlValue = html || (text ? `<div>${text.replace(/\r?\n/g, '<br>')}</div>` : '')
     let textValue = text || htmlToText(html)
+    // 签名与引用一样在组装 payload 时并入：编辑器里不塞不可编辑的块，
+    // 开关与实际发出去的内容严格一致。签名只取 textSignature 并转义，见 ./signature.ts。
+    const signed = appendSignature(htmlValue, textValue, signature, includeSignature)
+    htmlValue = signed.html
+    textValue = signed.text
     // 引用不进编辑器：RichTextEditor 会改写 class，去掉引用时会出现删不掉的幽灵引用。
     // 改成组装 payload 时才并入，「带上 / 去掉」的开关与实际发出去的内容严格一致。
     if (includeQuote) {
@@ -266,7 +285,7 @@ export function Composer({
       references: [...refs, ...mid],
       threadId: seed.replyTo?.threadId ?? null,
     }
-  }, [accountId, html, text, subject, to, cc, bcc, attachments, seed.replyTo, seed.keywords, draftsMailboxId, fromAddress, includeQuote, quote.html, quote.text])
+  }, [accountId, html, text, subject, to, cc, bcc, attachments, seed.replyTo, seed.keywords, draftsMailboxId, fromAddress, includeQuote, quote.html, quote.text, includeSignature, signature])
 
   /** 自动保存：debounce 900ms；失败置 error 态，用户可手动重试 */
   // 定时器里必须调**最新**的 doSave：它的依赖里有正文/收件人等内容，
@@ -756,6 +775,32 @@ export function Composer({
                 <pre className="num max-h-32 overflow-y-auto whitespace-pre-wrap text-xs text-muted-foreground">{quote.text}</pre>
               )}
             </div>
+          </div>
+        ) : null}
+
+        {signature ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/20 px-3 py-2 text-xs">
+            <PenLine className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="text-muted-foreground">{t('mail.compose.signatureAttached')}</span>
+            <span className="min-w-0 max-w-full flex-1 truncate text-foreground">{signature.text.replace(/\n+/g, ' · ')}</span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-8 px-2 text-xs"
+              aria-pressed={includeSignature}
+              onClick={() => {
+                setSignatureChoice(!includeSignature)
+                scheduleSave()
+              }}
+            >
+              {includeSignature ? (
+                <X className="me-1 h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Plus className="me-1 h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {includeSignature ? t('mail.compose.removeSignature') : t('mail.compose.addSignatureBack')}
+            </Button>
           </div>
         ) : null}
 

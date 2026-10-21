@@ -296,6 +296,8 @@ interface SeedAttachment {
   disposition?: string | null
   cid?: string
   png?: boolean
+  /** 给了真实文本就存它（让文本附件预览有内容可看），否则按 size 给零字节占位 */
+  text?: string
 }
 
 function seedEmail(o: {
@@ -327,7 +329,7 @@ function seedEmail(o: {
   const filePart = (a: SeedAttachment, fallbackDisposition: string | null): StoredPart =>
     fileLeaf(
       {
-        bytes: a.png ? TINY_PNG : fillerBytes(a.size),
+        bytes: a.png ? TINY_PNG : a.text !== undefined ? encoder.encode(a.text) : fillerBytes(a.size),
         type: a.type,
         name: a.name,
         cid: a.cid,
@@ -394,7 +396,11 @@ let emails: MockEmail[] = [
     seen: false,
     text: '张伟你好，\n\n附件是 Q1 的排期表，麻烦在周五前确认。\n\n—— 晓玲',
     html: '<p>张伟你好，</p><p>附件是 <b>Q1 的排期表</b>，麻烦在<b>周五前</b>确认。</p><p>—— 晓玲</p>',
-    attachments: [{ type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', name: 'Q1-plan.xlsx', size: 48_213 }],
+    attachments: [
+      { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', name: 'Q1-plan.xlsx', size: 48_213 },
+      // 图片附件用于预览通路（inline 的 banner 不算附件，不会出现在附件区）
+      { type: 'image/png', name: '排期示意图.png', size: TINY_PNG.length, png: true },
+    ],
   }),
   seedEmail({
     id: 'em-1002',
@@ -464,7 +470,12 @@ let emails: MockEmail[] = [
     agoMin: 300,
     text: '下周二上午 10 点联调，麻烦准备测试账号。',
     html: '<p>下周二上午 10 点联调，麻烦准备<b>测试账号</b>。</p>',
-    attachments: [{ type: 'application/pdf', name: 'api-spec.pdf', size: 231_004 }],
+    attachments: [
+      { type: 'application/pdf', name: 'api-spec.pdf', size: 231_004 },
+      // 有名字的 text 附件：旧界面按 text/* 一律过滤，这条让回归看得见
+      { type: 'text/plain', name: '联调说明.txt', size: 0, text: '下周二上午 10 点联调。\n请准备测试账号。' },
+      { type: 'image/png', name: '拓扑图.png', size: TINY_PNG.length, png: true },
+    ],
     // 【实测③】只给 name、没写 disposition 的部件：读回 disposition=null，也不进 attachments
     bareParts: [{ type: 'application/octet-stream', name: 'notes.bin', size: 128 }],
   }),

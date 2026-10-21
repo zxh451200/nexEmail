@@ -104,6 +104,8 @@ export interface BodyValue {
 
 export interface Email {
   id: Id
+  /** 整封 MIME 的消息级 blobId；只用于"下载原始邮件"，不要拿它当正文部件 */
+  blobId?: Id | null
   threadId?: Id | null
   mailboxIds?: Record<Id, boolean>
   /** 建树用：RFC 8621 的 messageId / inReplyTo / references（都是字符串数组） */

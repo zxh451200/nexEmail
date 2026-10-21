@@ -3,18 +3,36 @@
  *
  * 引用文本从这里取：html 部件优先、回落纯文本部件，交给 Composer 拼引用块 —— 不在这里做 MIME。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, Download, File, Forward, MailOpen, MailX, Paperclip, Reply, Star, CornerDownRight } from 'lucide-react'
+import {
+  ArrowLeft,
+  Code2,
+  Copy,
+  Download,
+  File,
+  FileDown,
+  FileText,
+  Forward,
+  Image as ImageIcon,
+  Loader2,
+  MailOpen,
+  MailX,
+  Paperclip,
+  Reply,
+  Star,
+  CornerDownRight,
+} from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Can } from '@/framework/auth/Can'
-import { useMock } from '@/framework/request/http'
+import { ResponsiveDialog } from '@/framework/components/ResponsiveDialog'
 import { Button } from '@/framework/ui/button'
 import { cn } from '@/lib/utils'
 import {
   addressesText,
   attachmentObjectUrl,
+  bodyPartText,
   displayNameOf,
   formatBytes,
   formatFullDate,
@@ -27,9 +45,12 @@ import {
   type EmailBodyPart,
   type Id,
 } from './api'
+import { attachmentPartsOf, emlFileName, previewKind, previewTextTooLarge, type PreviewKind } from './attachments'
+import { headerRows, headerText } from './headers'
+import { senderRelation } from './sender'
 import { MailHtmlView } from './MailHtmlView'
 import { ThreadCollapse } from './ThreadCollapse'
-import { fetchEmailBody } from './jmap'
+import { fetchEmailBody, getEmails } from './jmap'
 
 export interface ReaderViewProps {
   email: Email | null
@@ -47,8 +68,19 @@ export interface ReaderViewProps {
   trashMailboxId?: Id | null
   mailboxes?: Array<{ id: Id; name: string }>
   accountId: Id | null
+  /** 本账号与别名的地址：用于外部发件人提示 */
+  ownAddresses?: Array<string | null | undefined>
   busy?: boolean
   className?: string
+}
+
+interface AttachmentPreview {
+  part: EmailBodyPart
+  kind: PreviewKind
+  loading: boolean
+  url?: string | null
+  text?: string | null
+  error?: 'failed' | 'tooLarge'
 }
 
 /**
@@ -96,11 +128,11 @@ export function ReaderView({
   trashMailboxId,
   mailboxes = [],
   accountId,
+  ownAddresses = [],
   busy,
   className,
 }: ReaderViewProps) {
   const { t, i18n } = useTranslation()
-  const mocking = useMock
 
   const bodyQ = useEmailBody(accountId, email)
   const body = useMemo(() => bodyQ.data ?? { html: '', text: '' }, [bodyQ.data])
@@ -135,34 +167,134 @@ export function ReaderView({
     [cidUrls],
   )
 
-  const attachments = useMemo(() => {
-    const list = [...(email?.attachments ?? []), ...(email?.bodyStructure?.subParts ?? [])]
-    return list.filter((p) => p.blobId && !p.cid && !/^text\//i.test(p.type ?? ''))
-  }, [email])
+  const attachments = useMemo(() => attachmentPartsOf(email), [email])
 
-  // 附件下载也只能走 axios：浏览器导航带不上 NexAdmin 的 Authorization 头。
-  const downloadAttachment = useCallback(
-    async (att: EmailBodyPart) => {
-      if (!accountId) return
+  const [headersOpen, setHeadersOpen] = useState(false)
+  const [preview, setPreview] = useState<AttachmentPreview | null>(null)
+  const [downloadingAll, setDownloadingAll] = useState(false)
+  const previewSeq = useRef(0)
+
+  // object URL 跟预览生命周期走：换一张/关窗都收回，不让大图一直占内存。
+  useEffect(() => {
+    const url = preview?.url ?? null
+    return () => {
+      if (url) revokeObjectUrl(url)
+    }
+  }, [preview?.url])
+
+  // 下载只能走 axios：浏览器导航带不上 NexAdmin 的 Authorization 头。
+  const downloadBlob = useCallback(
+    async (blob: { blobId: Id; type?: string; name?: string | null }, filename: string): Promise<boolean> => {
+      if (!accountId) return false
       try {
-        const url = await attachmentObjectUrl(accountId, att)
+        const url = await attachmentObjectUrl(accountId, blob)
         if (!url) {
           toast.info(t('mail.reader.downloadNeedsBackend'))
-          return
+          return false
         }
         const a = document.createElement('a')
         a.href = url
-        a.download = att.name ?? String(att.blobId)
+        a.download = filename
         document.body.appendChild(a)
         a.click()
         a.remove()
         revokeObjectUrl(url)
+        return true
       } catch {
         toast.error(t('mail.reader.downloadFailed'))
+        return false
       }
     },
     [accountId, t],
   )
+
+  const downloadAttachment = useCallback(
+    (att: EmailBodyPart) => downloadBlob(att, att.name ?? String(att.blobId)),
+    [downloadBlob],
+  )
+
+  const closePreview = useCallback(() => {
+    previewSeq.current += 1
+    setPreview(null)
+  }, [])
+
+  const openPreview = useCallback(
+    async (att: EmailBodyPart) => {
+      const kind = previewKind(att)
+      if (kind === 'none') {
+        void downloadAttachment(att)
+        return
+      }
+      if (!accountId) {
+        toast.info(t('mail.reader.downloadNeedsBackend'))
+        return
+      }
+      const seq = ++previewSeq.current
+      setPreview({ part: att, kind, loading: true })
+      if (kind === 'text') {
+        if (previewTextTooLarge(att.size)) {
+          if (seq === previewSeq.current) setPreview({ part: att, kind, loading: false, error: 'tooLarge' })
+          return
+        }
+        try {
+          const text = await bodyPartText(accountId, att)
+          if (seq === previewSeq.current) setPreview({ part: att, kind, loading: false, text })
+        } catch {
+          if (seq === previewSeq.current) setPreview({ part: att, kind, loading: false, error: 'failed' })
+        }
+        return
+      }
+      try {
+        const url = await attachmentObjectUrl(accountId, att)
+        if (seq !== previewSeq.current) {
+          revokeObjectUrl(url)
+          return
+        }
+        if (!url) setPreview({ part: att, kind, loading: false, error: 'failed' })
+        else setPreview({ part: att, kind, loading: false, url })
+      } catch {
+        if (seq === previewSeq.current) setPreview({ part: att, kind, loading: false, error: 'failed' })
+      }
+    },
+    [accountId, downloadAttachment, t],
+  )
+
+  const downloadAll = useCallback(async () => {
+    if (attachments.length === 0 || downloadingAll) return
+    setDownloadingAll(true)
+    let ok = 0
+    try {
+      for (const att of attachments) {
+        if (await downloadAttachment(att)) ok += 1
+        // 连续触发浏览器下载要留间隔，否则后面几个会被当成弹窗拦掉
+        await new Promise((resolve) => setTimeout(resolve, 250))
+      }
+    } finally {
+      setDownloadingAll(false)
+    }
+    if (ok === attachments.length) toast.success(t('mail.reader.downloadAllDone', { n: ok }))
+    else toast.warning(t('mail.reader.downloadAllPartial', { n: attachments.length, failed: attachments.length - ok }))
+  }, [attachments, downloadAttachment, downloadingAll, t])
+
+  const downloadRaw = useCallback(async () => {
+    if (!email || !accountId) return
+    let blobId = email.blobId ?? null
+    // 阅读区可能先拿到列表行（没有 blobId），别把“还没取到”说成“服务器没有”。
+    if (!blobId) {
+      try {
+        const [full] = await getEmails(accountId, [email.id], { properties: ['id', 'blobId'], fetchBodyValues: false })
+        blobId = full?.blobId ?? null
+      } catch {
+        // 取不到就按不可用交代，下面统一提示
+      }
+    }
+    if (!blobId) {
+      toast.info(t('mail.reader.rawUnavailable'))
+      return
+    }
+    const filename = emlFileName(email.subject, email.id)
+    await downloadBlob({ blobId, type: 'message/rfc822', name: filename }, filename)
+  }, [accountId, downloadBlob, email, t])
 
   if (!email) {
     return (
@@ -176,6 +308,17 @@ export function ReaderView({
   const seen = !isUnread(email)
   const flagged = isFlagged(email)
   const senderName = displayNameOf(sender, t('mail.list.unknownSender'))
+  const relation = senderRelation(sender, ownAddresses)
+  const rawHeaders = headerRows(email.headers)
+
+  const copyHeaders = async () => {
+    try {
+      await navigator.clipboard.writeText(headerText(rawHeaders))
+      toast.success(t('mail.reader.copied'))
+    } catch {
+      toast.error(t('mail.reader.copyFailed'))
+    }
+  }
 
   return (
     <article
@@ -226,6 +369,25 @@ export function ReaderView({
             <span className="num text-xs text-muted-foreground">{formatBytes(email.size)}</span>
           </div>
         </div>
+
+        {relation.kind === 'external' || relation.kind === 'spoof' ? (
+          <p
+            role="note"
+            className={cn(
+              'mt-3 rounded-lg border px-3 py-2 text-xs',
+              relation.kind === 'spoof'
+                ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                : 'border-warning/40 bg-warning/10 text-foreground',
+            )}
+          >
+            <span className="font-medium">
+              {relation.kind === 'spoof' ? t('mail.reader.spoofTitle') : t('mail.reader.externalTitle')}
+            </span>{' '}
+            {relation.kind === 'spoof'
+              ? t('mail.reader.spoofBody', { domain: relation.domain ?? '', address: sender?.email ?? '' })
+              : t('mail.reader.externalBody', { domain: relation.domain ?? '' })}
+          </p>
+        ) : null}
 
         <div className="mt-3 flex flex-wrap items-center gap-1 border-t border-border/60 pt-3">
           <Can perm="mail:use">
@@ -287,6 +449,17 @@ export function ReaderView({
               ) : null}
             </select>
           ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="h-11 md:h-9"
+            onClick={() => setHeadersOpen(true)}
+            aria-label={t('mail.reader.headers')}
+          >
+            <Code2 className="me-1 h-4 w-4" aria-hidden="true" />
+            <span className="hidden sm:inline">{t('mail.reader.headers')}</span>
+          </Button>
         </div>
       </header>
 
@@ -321,47 +494,59 @@ export function ReaderView({
 
         {attachments.length > 0 ? (
           <section className="mt-4" aria-label={t('mail.reader.attachments')}>
-            <h3 className="mb-2 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-              <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
-              {t('mail.reader.attachments')} ({attachments.length})
-            </h3>
+            <div className="mb-2 flex items-center gap-1.5">
+              <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+                {t('mail.reader.attachments')} ({attachments.length})
+              </h3>
+              {attachments.length > 1 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="ms-auto h-8 px-2 text-xs"
+                  onClick={() => void downloadAll()}
+                  disabled={downloadingAll}
+                >
+                  {downloadingAll ? (
+                    <Loader2 className="me-1 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Download className="me-1 h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  {t('mail.reader.downloadAll')}
+                </Button>
+              ) : null}
+            </div>
             <ul className="grid grid-cols-1 gap-2 md:grid-cols-2">
               {attachments.map((att, i) => {
-                const cls =
-                  'flex min-h-11 w-full items-center gap-2 rounded-xl border border-border bg-background/60 px-3 py-2 text-start text-sm text-foreground transition-colors hover:border-primary/40 hover:bg-muted motion-reduce:transition-none'
-                const inner = (
-                  <>
-                    <File className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <span className="min-w-0 flex-1 truncate">{att.name || t('mail.reader.unnamedAttachment')}</span>
-                    <span className="num shrink-0 text-xs text-muted-foreground">{formatBytes(att.size)}</span>
-                    <Download className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  </>
-                )
-                // mock 模式下二进制不走 axios adapter，<a href> 一定是 404：这里给出可见说明，不留死链
-                if (mocking || !accountId) {
-                  return (
-                    <li key={`${att.blobId}-${i}`}>
-                      <button
-                        type="button"
-                        className={cls}
-                        onClick={() => toast.info(t('mail.reader.downloadNeedsBackend'))}
-                        title={t('mail.reader.downloadNeedsBackend')}
-                      >
-                        {inner}
-                      </button>
-                    </li>
-                  )
-                }
+                const kind = previewKind(att)
+                const Icon = kind === 'image' ? ImageIcon : kind === 'text' ? FileText : File
+                const name = att.name || t('mail.reader.unnamedAttachment')
                 return (
-                  <li key={`${att.blobId}-${i}`}>
+                  <li
+                    key={`${att.blobId}-${i}`}
+                    className="flex min-h-11 items-center gap-1 rounded-xl border border-border bg-background/60"
+                  >
                     <button
                       type="button"
-                      className={cls}
-                      onClick={() => void downloadAttachment(att)}
-                      title={att.name ?? undefined}
+                      className="flex min-h-11 min-w-0 flex-1 items-center gap-2 px-3 py-2 text-start text-sm text-foreground transition-colors hover:text-primary motion-reduce:transition-none"
+                      onClick={() => void openPreview(att)}
+                      title={kind === 'none' ? t('mail.reader.download') : t('mail.reader.preview')}
                     >
-                      {inner}
+                      <Icon className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate">{name}</span>
                     </button>
+                    <span className="num shrink-0 text-xs text-muted-foreground">{formatBytes(att.size)}</span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="me-1 h-11 w-11 shrink-0 md:h-9 md:w-9"
+                      aria-label={t('mail.reader.download')}
+                      onClick={() => void downloadAttachment(att)}
+                    >
+                      <Download className="h-4 w-4" aria-hidden="true" />
+                    </Button>
                   </li>
                 )
               })}
@@ -369,6 +554,102 @@ export function ReaderView({
           </section>
         ) : null}
       </div>
+
+      <ResponsiveDialog
+        open={headersOpen}
+        onOpenChange={setHeadersOpen}
+        title={t('mail.reader.headersTitle')}
+        size="lg"
+        footer={
+          <div className="flex w-full flex-wrap justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => void copyHeaders()} disabled={rawHeaders.length === 0}>
+              <Copy className="me-1 h-4 w-4" aria-hidden="true" />
+              {t('mail.reader.copy')}
+            </Button>
+            <Button type="button" variant="outline" onClick={() => void downloadRaw()}>
+              <FileDown className="me-1 h-4 w-4" aria-hidden="true" />
+              {t('mail.reader.rawDownload')}
+            </Button>
+          </div>
+        }
+      >
+        <div className="p-1">
+          {rawHeaders.length === 0 ? (
+            <p className="text-sm text-muted-foreground">{t('mail.reader.headersEmpty')}</p>
+          ) : (
+            <dl className="flex flex-col gap-1.5 text-xs">
+              {rawHeaders.map((row) =>
+                row.values.map((value, i) => (
+                  <div
+                    key={`${row.name}-${i}`}
+                    className="grid gap-0.5 rounded-lg border border-border bg-muted/20 p-2 md:grid-cols-[150px_minmax(0,1fr)] md:gap-2"
+                  >
+                    <dt className="num font-medium text-muted-foreground">{row.name}</dt>
+                    <dd className="num whitespace-pre-wrap break-all text-foreground">{value}</dd>
+                  </div>
+                )),
+              )}
+            </dl>
+          )}
+        </div>
+      </ResponsiveDialog>
+
+      <ResponsiveDialog
+        open={!!preview}
+        onOpenChange={(open) => {
+          if (!open) closePreview()
+        }}
+        title={preview?.part.name || t('mail.reader.unnamedAttachment')}
+        size="xl"
+        footer={
+          preview ? (
+            <div className="flex w-full justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => void downloadAttachment(preview.part)}>
+                <Download className="me-1 h-4 w-4" aria-hidden="true" />
+                {t('mail.reader.download')}
+              </Button>
+            </div>
+          ) : null
+        }
+      >
+        <div className="flex min-h-32 items-center justify-center p-1">
+          {preview?.loading ? (
+            <p role="status" aria-live="polite" className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              {t('mail.reader.previewLoading')}
+            </p>
+          ) : null}
+          {preview?.error === 'tooLarge' ? (
+            <p role="alert" className="text-sm text-muted-foreground">{t('mail.reader.previewTooLarge')}</p>
+          ) : null}
+          {preview?.error === 'failed' ? (
+            <p role="alert" className="text-sm text-destructive">{t('mail.reader.previewFailed')}</p>
+          ) : null}
+          {preview?.kind === 'image' && preview.url ? (
+            <img
+              src={preview.url}
+              alt={preview.part.name || t('mail.reader.unnamedAttachment')}
+              className="mx-auto max-h-[65dvh] max-w-full rounded-lg object-contain"
+            />
+          ) : null}
+          {preview?.kind === 'pdf' && preview.url ? (
+            <iframe
+              src={preview.url}
+              title={preview.part.name || t('mail.reader.unnamedAttachment')}
+              className="h-[65dvh] w-full rounded-lg border border-border bg-background"
+            />
+          ) : null}
+          {preview?.kind === 'text' && preview.text != null ? (
+            preview.text ? (
+              <pre className="num max-h-[65dvh] w-full overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted/30 p-3 text-xs text-foreground">
+                {preview.text}
+              </pre>
+            ) : (
+              <p className="text-sm text-muted-foreground">{t('mail.reader.emptyPreview')}</p>
+            )
+          ) : null}
+        </div>
+      </ResponsiveDialog>
     </article>
   )
 }

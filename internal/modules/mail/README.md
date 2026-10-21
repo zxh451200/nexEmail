@@ -331,6 +331,19 @@ JMAP 的 set 方法**"调用成功"不等于"对象写成功"**：失败躺在 `
 
 `mailaccount.quota_mb`（列 `quota_mb`，界面「配额 (MB)」）**不会向上游下发**：0.16.26 的管理面里 `quota` 报 Invalid property、`quotas` 的 map 键一律 Invalid key、`x:Quota` unknownMethod，三条路都堵死。所以这个字段现在的语义是「本地登记 + 展示」，写它不改变 Stalwart 的实际容量限制。**域级也实测过了**：`x:Domain` 的 `quota`/`quotas`/`diskQuota` 一律 `Invalid property`，所以这一版无处可设，容量只能靠 Stalwart 之外的磁盘配额（`SetQuota` 已返回明确的 `ErrNoQuotaField`，不会发一次注定被拒的请求）。
 
+### 竞品对照补的阅读 / 分诊能力（2026-10-21）
+
+对照 Gmail、Outlook、Fastmail、Proton、Roundcube 的阅读与分诊清单，这一轮只补**不依赖新上游能力**的部分：
+
+- 附件：图片 / PDF / 文本在线预览（文本上限 512KB）、全部下载；有名字的 `text/*` 附件不再被旧过滤条件丢掉。
+- 排障：完整信头查看与复制、下载原始邮件（`Email/get` 的消息级 `blobId` + 既有 blob 路由；mock 没有该 blob，按钮会明说不可用）。
+- 安全提示：外部发件人横幅；显示名写本域、实际地址在别域时单独标“不一致”，只陈述事实，不替用户判定诈骗。
+- 键盘：`j/k` 移动、`x` 选择、`u` 未读、`s` 星标、`r` 回复、`/` 搜索、`Esc` 退出；输入框与打开的对话框里不接管按键，`Enter` 仍由 DataTable 的行处理。
+- 撤销：移入垃圾箱 / 归档 / 其它文件夹后给“撤销”，按移动前抓到的 `mailboxIds` 原样写回；只要有一封没拿到原归属，就不提供撤销。
+- 签名：`Identity/get.textSignature` 拼进发信与草稿；续写草稿时正文已含签名则默认不重复。签名可能带简单 HTML，统一转纯文本后自行转义，不把服务器里的 HTML 原样带出去。
+
+**这一轮仍未做**（是取舍，不是漏了）：Shift 连选（选择控件在框架区 `DataTable`，本轮不碰框架区）、拖拽到文件夹、右键菜单、会话内快速回复、定时发送 / 撤销发送、写信最小化、打印、snooze、会话静音。联系人仍受服务器侧 `ContactCard/get` 限制（读不回 `emails`/`phones`）。
+
 ## 一期显式不做
 
 Sieve 可视化规则编辑器、JMAP Contacts（**实测这版服务器的 `ContactCard/get` 读不回 `emails`/`phones`**，见三期实测表；收件人补全仍走 `GET /mail/recipients`，读的是邮箱台账，不是后台用户表，见「权限码」一节）、S/MIME、多账号切换、PWA 离线、插件/主题、**邮件归档**、独立反病毒引擎、推送（既不下发 EventSource/WebSocket，`PushSubscription/set` 也在数据面被直接拒掉；列表靠轮询刷新）。

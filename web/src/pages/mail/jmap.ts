@@ -28,6 +28,7 @@ import type {
   Email,
   EmailFilter,
   Id,
+  Identity,
   JmapRequest,
   JmapResponse,
   JmapSession,
@@ -232,7 +233,7 @@ const EMAIL_LIST_PROPS = [
   'id', 'threadId', 'subject', 'from', 'to', 'receivedAt', 'sentAt', 'size', 'keywords', 'mailboxIds', 'preview',
 ] as const
 const EMAIL_READ_PROPS = [
-  'id', 'threadId', 'mailboxIds', 'messageId', 'inReplyTo', 'references',
+  'id', 'blobId', 'threadId', 'mailboxIds', 'messageId', 'inReplyTo', 'references',
   'from', 'to', 'cc', 'bcc', 'sender', 'replyTo', 'subject', 'receivedAt', 'sentAt',
   'size', 'keywords', 'bodyStructure', 'textBody', 'htmlBody', 'attachments', 'bodyValues', 'headers',
 ] as const
@@ -396,6 +397,18 @@ export async function moveEmails(accountId: Id, ids: Id[], toMailboxId: Id): Pro
   if (ids.length === 0) return {}
   const update: Record<string, Record<string, unknown>> = {}
   for (const id of ids) update[id] = { mailboxIds: { [toMailboxId]: true } }
+  return callOne<SetResponseLike>(accountId, 'Email/set', { update })
+}
+
+/** 撤销移动：把每封邮件恢复成移动前的 mailboxIds 原样（整体替换语义，实测） */
+export async function setEmailMailboxes(
+  accountId: Id,
+  byId: Record<Id, Record<Id, boolean>>,
+): Promise<SetResponseLike> {
+  const ids = Object.keys(byId)
+  if (ids.length === 0) return {}
+  const update: Record<string, Record<string, unknown>> = {}
+  for (const id of ids) update[id] = { mailboxIds: byId[id] }
   return callOne<SetResponseLike>(accountId, 'Email/set', { update })
 }
 
@@ -631,8 +644,8 @@ export async function sendFromDraft(
 
 /* ---------------------------------- Identity ---------------------------------- */
 
-export async function getIdentities(accountId: Id, opts?: { signal?: AbortSignal }): Promise<Array<{ id: Id; name: string; email: string }>> {
-  const res = await callOne<{ list: Array<{ id: Id; name: string; email: string }> }>(
+export async function getIdentities(accountId: Id, opts?: { signal?: AbortSignal }): Promise<Identity[]> {
+  const res = await callOne<{ list: Identity[] }>(
     accountId,
     'Identity/get',
     // 实测属性名是 textSignature（不是 signature）；别名会各自成为一个 Identity，

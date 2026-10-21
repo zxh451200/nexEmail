@@ -56,7 +56,8 @@
       "noSubject": "(no subject)",
       "unknownSender": "Unknown sender",
       "unknownRecipient": "Not filled in",
-      "emptySearch": "No messages match “{{keyword}}”"
+      "emptySearch": "No messages match “{{keyword}}”",
+      "shortcuts": "j/k move · x select · u unread · s star · r reply · / search"
     },
     "search": {
       "keyword": "Search subject or body",
@@ -97,7 +98,11 @@
       "destroyPartial": "{{total}} message(s): {{failed}} were not deleted",
       "destroyFailed": "None of the {{total}} message(s) were deleted. Please retry.",
       "markPartial": "{{total}} message(s): {{failed}} kept their old flags",
-      "markFailed": "None of the {{total}} message(s) got the new flag. Please retry."
+      "markFailed": "None of the {{total}} message(s) got the new flag. Please retry.",
+      "undo": "Undo",
+      "undone": "Move undone",
+      "undoFailed": "The {{total}} message(s) could not be moved back",
+      "undoPartial": "{{failed}} of the {{total}} message(s) could not be moved back"
     },
     "poll": {
       "gap": "Mail sync lost. Falling back to reloading the full list.",
@@ -121,7 +126,28 @@
       "imagesAllowedOnce": "Images loaded for this view only; they will be blocked again next time",
       "revokeSender": "Revoke",
       "downloadNeedsBackend": "Mock mode has no binary endpoint; connect the real proxy to download",
-      "downloadFailed": "Attachment download failed. Retry, or check that the mail service is available"
+      "downloadFailed": "Attachment download failed. Retry, or check that the mail service is available",
+      "download": "Download",
+      "preview": "Preview",
+      "previewLoading": "Loading preview…",
+      "previewFailed": "This attachment could not be loaded. Download it to view.",
+      "previewTooLarge": "This attachment is too large to preview. Download it to view.",
+      "emptyPreview": "(This attachment is empty.)",
+      "downloadAll": "Download all",
+      "downloadAllDone": "Started downloading {{n}} attachments",
+      "downloadAllPartial": "{{failed}} of the {{n}} attachments could not be downloaded",
+      "headers": "Headers",
+      "headersTitle": "Raw headers",
+      "headersEmpty": "The server did not return headers for this message",
+      "copy": "Copy",
+      "copied": "Headers copied",
+      "copyFailed": "Copy failed; select the text manually",
+      "rawDownload": "Download original",
+      "rawUnavailable": "The server did not provide the original message",
+      "externalTitle": "External sender",
+      "externalBody": "This message came from {{domain}}, outside your domain. Be careful with links and attachments.",
+      "spoofTitle": "Sender name and address do not match",
+      "spoofBody": "The display name claims your domain, but the message was sent from {{domain}} ({{address}})."
     },
     "thread": {
       "collapsed": "{{count}} earlier message(s) in this thread",
@@ -170,6 +196,9 @@
       "quoteExcluded": "Quote removed; it will not be sent",
       "addQuoteBack": "Quote it again",
       "attachUploading": "{{n}} attachment(s) are still uploading — wait for them before sending",
+      "signatureAttached": "Signature attached",
+      "removeSignature": "Remove signature",
+      "addSignatureBack": "Add signature back",
       "attachFailed": "{{n}} attachment(s) failed to upload — remove or retry them before sending",
       "closeUnsavedTitle": "Not saved to Drafts",
       "closeUnsavedBody": "The last save failed. Closing now will discard this edit. Close anyway?",

@@ -51,11 +51,13 @@ import {
   queryEmails,
   seenPatch,
   setEmailKeywords,
+  setEmailMailboxes,
   POLL_INTERVAL_MS,
   type KeywordsPatch,
   type SetResponseLike,
 } from './jmap'
 import { changesFound } from './changes'
+import { mailKeyAction, toggledSeen } from './keyboard'
 import { failedUpdateIds, unreadDeltaByMailbox } from './keywords'
 import { subtreeScopeIds } from './folders'
 import { hasHit, splitHighlight } from './highlight'
@@ -187,6 +189,8 @@ export default function MailPage() {
   const [composerOpen, setComposerOpen] = useState(false)
   const [composerSeed, setComposerSeed] = useState<ComposerSeed>({})
   const [oooOpen, setOooOpen] = useState(false)
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const searchRef = useRef<HTMLInputElement | null>(null)
   const stateRef = useRef<{ email: string | null; mailbox: string | null }>({ email: null, mailbox: null })
   // 轮询掉线只报一次：每 45s 弹一条会把用户淹掉，且不告警就等于「界面不刷新」没人知道原因
   const pollDownRef = useRef(false)
@@ -437,7 +441,7 @@ export default function MailPage() {
     queryFn: () => getIdentities(accountId!),
     staleTime: 5 * 60_000,
   })
-  const identities = identitiesQ.data ?? []
+  const identities = useMemo(() => identitiesQ.data ?? [], [identitiesQ.data])
   const [pickedIdentityId, setPickedIdentityId] = useState<string | null>(null)
   // 用户选过就用他选的，没选（或换了账号导致 id 失效）就退回第一个：
   // 不做「effect 里 setState 同步 query 结果」那种容易来回抖的写法。
@@ -446,6 +450,11 @@ export default function MailPage() {
     : identities[0]?.id ?? null
   const chosenIdentity = identities.find((i) => i.id === chosenIdentityId) ?? null
   const identityId = chosenIdentityId
+  // 本账号 + 各别名的域用来判断外部发件人；别名的域也算内部，避免把自家别名标成外部。
+  const ownAddresses = useMemo(
+    () => [account?.email ?? '', ...identities.map((i) => i.email)].filter((a): a is string => !!a),
+    [account, identities],
+  )
 
   const openRow = useMemo(() => (openEmailId ? rows.find((r) => r.allEmailIds.includes(openEmailId)) ?? null : null), [rows, openEmailId])
 
@@ -644,8 +653,37 @@ export default function MailPage() {
     )
   }
 
+  /**
+   * 撤销移动：按移动前抓到的 mailboxIds 原样写回。
+   * 只对「所有邮件都拿到了原始归属」的批次提供撤销——少一封就不发这张可能把位置写错的票。
+   */
+  const undoMove = async (originals: Record<string, Record<Id, boolean>>) => {
+    if (!accountId) return
+    const ids = Object.keys(originals)
+    if (ids.length === 0) return
+    let res: SetResponseLike
+    try {
+      res = await setEmailMailboxes(accountId, originals)
+    } catch {
+      await refresh()
+      toast.error(t('mail.toast.undoFailed', { total: ids.length }))
+      return
+    }
+    await refresh()
+    const failed = failedUpdateIds(res, ids)
+    if (failed.length === 0) toast.success(t('mail.toast.undone'))
+    else if (failed.length === ids.length) toast.error(t('mail.toast.undoFailed', { total: ids.length }))
+    else toast.error(t('mail.toast.undoPartial', { total: ids.length, failed: failed.length }))
+  }
+
   const moveTo = async (ids: string[], target: Id | null) => {
     if (!accountId || !target || ids.length === 0) return
+    // 先把原归属留住：移动成功后 refresh 会用服务器的新位置覆盖 emailById。
+    const originals: Record<string, Record<Id, boolean>> = {}
+    for (const id of ids) {
+      const e = emailById.get(id) ?? threadCache[id]
+      if (e?.mailboxIds && Object.keys(e.mailboxIds).length > 0) originals[id] = { ...e.mailboxIds }
+    }
     let res: SetResponseLike
     try {
       res = await moveEmails(accountId, ids, target)
@@ -661,8 +699,18 @@ export default function MailPage() {
     if (openEmailId && ids.includes(openEmailId)) setOpenEmailId(null)
     // 移动是 Email/set.update：与改关键字用同一条判据（逐 id 看 updated 里有没有证据）
     const failed = failedUpdateIds(res, ids)
-    if (failed.length === 0) toast.success(t('mail.toast.moved'))
-    else if (failed.length === ids.length) toast.error(t('mail.toast.moveFailed', { total: ids.length }))
+    if (failed.length === 0) {
+      const onlyTarget = (map: Record<Id, boolean>) => Object.keys(map).length === 1 && map[target] === true
+      const undoable =
+        Object.keys(originals).length === ids.length && ids.some((id) => !onlyTarget(originals[id]))
+      if (undoable) {
+        toast.success(t('mail.toast.moved'), {
+          action: { label: t('mail.toast.undo'), onClick: () => void undoMove(originals) },
+        })
+      } else {
+        toast.success(t('mail.toast.moved'))
+      }
+    } else if (failed.length === ids.length) toast.error(t('mail.toast.moveFailed', { total: ids.length }))
     else toast.error(t('mail.toast.movePartial', { total: ids.length, failed: failed.length }))
   }
 
@@ -756,6 +804,92 @@ export default function MailPage() {
     })
   }
 
+  // 键盘监听只注册一次，动作函数通过 ref 取最新版：patchKeywords/reply 每次都重建，直接进依赖会反复解绑重绑。
+  const keyActionsRef = useRef({ patchKeywords, reply })
+  keyActionsRef.current = { patchKeywords, reply }
+
+  /**
+   * 列表键盘游标：j/k 在行之间移动焦点，x 选中，u 已读/未读，s 星标，r 回复，/ 搜关键词，Esc 退出。
+   * 输入态与任何打开的对话框里不接管按键；Enter 由 DataTable 的行自己处理，避免和行内按钮抢。
+   */
+  useEffect(() => {
+    if (isMobile) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target instanceof HTMLElement ? e.target : null
+      const editable = !!target?.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')
+      const action = mailKeyAction({ key: e.key, editable, modified: e.ctrlKey || e.metaKey || e.altKey })
+      if (!action) return
+      if (composerOpen || oooOpen) return
+      // 只要有任何打开的对话框就不要接管按键；不依赖 data-state，避免 Radix 的时序差异
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+
+      // DataTable 在宽屏也可能走紧凑卡片（左栏窄于 640px）：可聚焦行是 role=button 的 div，不是 tr。
+      const rowSelector = '[role="button"][tabindex="0"], tr[tabindex="0"]'
+      const rowEls = Array.from(listRef.current?.querySelectorAll<HTMLElement>(rowSelector) ?? [])
+      const currentRow = (target?.closest(rowSelector) as HTMLElement | null) ?? null
+      const currentId = currentRow?.querySelector('[data-mail-id]')?.getAttribute('data-mail-id') ?? null
+      const activeId = currentId ?? openEmailId ?? null
+      const activeEmail = activeId
+        ? emailById.get(activeId) ?? threadCache[activeId] ?? (detail?.id === activeId ? detail : undefined)
+        : undefined
+      const focusRow = (index: number) => {
+        if (rowEls.length === 0) return
+        const row = rowEls[Math.max(0, Math.min(rowEls.length - 1, index))]
+        row.focus({ preventScroll: true })
+        row.scrollIntoView({ block: 'nearest' })
+      }
+      const currentIndex = currentRow ? rowEls.indexOf(currentRow) : -1
+
+      switch (action) {
+        case 'next':
+          e.preventDefault()
+          focusRow(currentIndex < 0 ? 0 : currentIndex + 1)
+          break
+        case 'prev':
+          e.preventDefault()
+          focusRow(currentIndex < 0 ? rowEls.length - 1 : currentIndex - 1)
+          break
+        case 'toggleSelect':
+          if (!activeId) return
+          e.preventDefault()
+          setSelected((prev) => (prev.includes(activeId) ? prev.filter((id) => id !== activeId) : [...prev, activeId]))
+          break
+        case 'toggleSeen':
+          // 没有关键字底数就不猜方向：先让列表把这条取回来，别把已读/未读写反。
+          if (!activeId || !activeEmail) return
+          e.preventDefault()
+          // 目标值是“这条现在是不是已读”：未读 → 标已读，已读 → 标未读。
+          void keyActionsRef.current.patchKeywords([activeId], seenPatch(toggledSeen(!isUnread(activeEmail))))
+          break
+        case 'toggleFlag':
+          if (!activeId || !activeEmail) return
+          e.preventDefault()
+          void keyActionsRef.current.patchKeywords([activeId], flaggedPatch(!isFlagged(activeEmail)))
+          break
+        case 'reply':
+          if (!activeEmail) return
+          e.preventDefault()
+          void keyActionsRef.current.reply(activeEmail, false)
+          break
+        case 'search':
+          e.preventDefault()
+          searchRef.current?.focus()
+          break
+        case 'close':
+          if (selected.length > 0) {
+            e.preventDefault()
+            setSelected([])
+          } else if (openEmailId) {
+            e.preventDefault()
+            setOpenEmailId(null)
+          }
+          break
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [isMobile, composerOpen, oooOpen, openEmailId, selected, emailById, threadCache, detail])
+
   const keywordForHighlight = filters.keyword.trim()
   const highlighted = (text: string): React.ReactNode => {
     if (!keywordForHighlight) return text
@@ -788,6 +922,7 @@ export default function MailPage() {
             {unread ? <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-info" /> : null}
             {/* 阅读中的那封：一条 border-primary 活动条 + 淡底，内边距固定，换档时只换颜色 */}
             <span
+              data-mail-id={r.primaryEmailId}
               className={cn(
                 'min-w-0 truncate rounded-e-full py-0.5 ps-2 pe-2 transition-colors motion-reduce:transition-none',
                 reading ? 'border-s-2 border-primary bg-primary/10 text-primary' : unread ? 'font-medium text-foreground' : 'text-muted-foreground',
@@ -866,7 +1001,7 @@ export default function MailPage() {
   ]
 
   const listNode = (
-    <div className="flex min-h-0 flex-col gap-2">
+    <div ref={listRef} className="flex min-h-0 flex-col gap-2">
       <FilterBar
         onSearch={() => {
           setPage(1)
@@ -879,6 +1014,8 @@ export default function MailPage() {
         }}
       >
         <Input
+          ref={searchRef}
+          id="mail-search-keyword"
           className="md:w-48"
           aria-label={t('common.keyword')}
           value={draftFilters.keyword}
@@ -933,6 +1070,7 @@ export default function MailPage() {
           <RefreshCw className="me-1 h-4 w-4" aria-hidden="true" />
           {t('mail.action.refresh')}
         </Button>
+        <span className="ms-auto hidden text-[11px] text-muted-foreground lg:inline">{t('mail.list.shortcuts')}</span>
       </div>
 
       {searchSuspect && filters.keyword.trim() ? (
@@ -1030,6 +1168,7 @@ export default function MailPage() {
       onToggleSeen={(e, seen) => void patchKeywords([e.id], seenPatch(seen))}
       onToggleFlag={(e, flagged) => void patchKeywords([e.id], flaggedPatch(flagged))}
       onMove={(e, target) => void moveTo([e.id], target)}
+      ownAddresses={ownAddresses}
       busy={false}
     />
   ) : (
@@ -1082,6 +1221,7 @@ export default function MailPage() {
       draftsMailboxId={draftsMailbox?.id ?? null}
       sentMailboxId={sentMailbox?.id ?? null}
       fromAddress={{ email: chosenIdentity?.email ?? account?.email ?? session.data?.username ?? '', name: chosenIdentity?.name }}
+      signature={chosenIdentity?.textSignature ?? null}
       seed={composerSeed}
       onSettled={() => void refresh()}
     />
