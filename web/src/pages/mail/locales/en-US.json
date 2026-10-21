@@ -17,6 +17,7 @@
       "mailboxHasEmail": "This folder still has messages in it"
     },
     "menu": "Mailbox",
+    "contextMenu": "Message actions",
     "nav": {
       "mailboxes": "Mail folders"
     },
@@ -74,6 +75,7 @@
     },
     "action": {
       "compose": "Compose",
+      "open": "Open",
       "reply": "Reply",
       "replyAll": "Reply all",
       "forward": "Forward",

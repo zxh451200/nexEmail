@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertOctagon, Archive, CheckCheck, CornerDownRight, Folder, Inbox, MailOpen, Plus, RefreshCw, Search, Star, Trash2, X } from 'lucide-react'
+import { AlertOctagon, Archive, CheckCheck, CornerDownRight, Folder, Inbox, MailOpen, MailX, Plus, RefreshCw, Search, Star, Trash2, X } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -89,6 +89,33 @@ const PAGE_SIZE = 30
  */
 const LIST_SNIPPET_CHARS = 120
 
+
+function MenuAction({
+  icon,
+  label,
+  onClick,
+  destructive,
+}: {
+  icon: React.ReactNode
+  label: string
+  onClick: () => void
+  destructive?: boolean
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={onClick}
+      className={cn(
+        'flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-start text-sm transition-colors motion-reduce:transition-none hover:bg-muted',
+        destructive ? 'text-destructive' : 'text-foreground',
+      )}
+    >
+      <span className="shrink-0" aria-hidden="true">{icon}</span>
+      <span className="truncate">{label}</span>
+    </button>
+  )
+}
 
 function MailboxRail({
   mailboxes,
@@ -213,8 +240,10 @@ export default function MailPage() {
   const [oooOpen, setOooOpen] = useState(false)
   const listRef = useRef<HTMLDivElement | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
+  const contextMenuRef = useRef<HTMLDivElement | null>(null)
   /** Shift 连选的锚点：上一次普通点击/连选落到的邮件 id */
   const selectionAnchorRef = useRef<string | null>(null)
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; ids: string[]; primaryId: string } | null>(null)
   const stateRef = useRef<{ email: string | null; mailbox: string | null }>({ email: null, mailbox: null })
   // 轮询掉线只报一次：每 45s 弹一条会把用户淹掉，且不告警就等于「界面不刷新」没人知道原因
   const pollDownRef = useRef(false)
@@ -843,6 +872,10 @@ export default function MailPage() {
       const editable = !!target?.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')
       const action = mailKeyAction({ key: e.key, editable, modified: e.ctrlKey || e.metaKey || e.altKey })
       if (!action) return
+      if (contextMenu) {
+        if (action === 'close') setContextMenu(null)
+        return
+      }
       if (composerOpen || oooOpen) return
       // 只要有任何打开的对话框就不要接管按键；不依赖 data-state，避免 Radix 的时序差异
       if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
@@ -912,7 +945,7 @@ export default function MailPage() {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [isMobile, composerOpen, oooOpen, openEmailId, selected, emailById, threadCache, detail])
+  }, [isMobile, composerOpen, oooOpen, openEmailId, selected, emailById, threadCache, detail, contextMenu])
 
   const visibleIds = useMemo(() => rows.map((r) => r.primaryEmailId), [rows])
 
@@ -921,16 +954,20 @@ export default function MailPage() {
    * 可点区域不止正文——复选框、卡片主体都能当目标；点到行内操作按钮则让它自己处理。
    * 行 id 取最近的、包含 [data-mail-id] 的祖先，因此复选框与正文都能落到同一行。
    */
+  const rowIdFromTarget = useCallback((target: HTMLElement | null): string | null => {
+    let el: HTMLElement | null = target
+    while (el && listRef.current?.contains(el)) {
+      const id = el.querySelector('[data-mail-id]')?.getAttribute('data-mail-id')
+      if (id) return id
+      el = el.parentElement
+    }
+    return null
+  }, [])
+
   const onListClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target instanceof HTMLElement ? e.target : null
     if (!target || !listRef.current?.contains(target)) return
-    let rowEl: HTMLElement | null = target
-    let rowId: string | null = null
-    while (rowEl && listRef.current.contains(rowEl)) {
-      rowId = rowEl.querySelector('[data-mail-id]')?.getAttribute('data-mail-id') ?? null
-      if (rowId) break
-      rowEl = rowEl.parentElement
-    }
+    const rowId = rowIdFromTarget(target)
     if (!rowId) return
     if (!e.shiftKey) {
       selectionAnchorRef.current = rowId
@@ -946,10 +983,44 @@ export default function MailPage() {
     selectionAnchorRef.current = rowId
   }
 
+  const onListContextMenuCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target instanceof HTMLElement ? e.target : null
+    if (!target) return
+    const rowId = rowIdFromTarget(target)
+    if (!rowId) return
+    e.preventDefault()
+    e.stopPropagation()
+    const ids = draggedSelection(selected, rowId)
+    if (!selected.includes(rowId)) setSelected(ids)
+    setContextMenu({ x: e.clientX, y: e.clientY, ids, primaryId: rowId })
+  }
+
   // 换账号/文件夹/页/筛选后，上一屏的锚点就不该再参与本屏的区间计算。
   useEffect(() => {
     selectionAnchorRef.current = null
   }, [accountId, mailboxId, page, filters, includeSub])
+
+  useEffect(() => {
+    if (!contextMenu) return
+    const closeOutside = (e: MouseEvent) => {
+      if (contextMenuRef.current?.contains(e.target as Node)) return
+      setContextMenu(null)
+    }
+    const closeKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null)
+    }
+    const closeViewport = () => setContextMenu(null)
+    document.addEventListener('mousedown', closeOutside, true)
+    document.addEventListener('keydown', closeKey, true)
+    window.addEventListener('scroll', closeViewport, true)
+    window.addEventListener('resize', closeViewport)
+    return () => {
+      document.removeEventListener('mousedown', closeOutside, true)
+      document.removeEventListener('keydown', closeKey, true)
+      window.removeEventListener('scroll', closeViewport, true)
+      window.removeEventListener('resize', closeViewport)
+    }
+  }, [contextMenu])
 
   const keywordForHighlight = filters.keyword.trim()
   const highlighted = (text: string): React.ReactNode => {
@@ -1071,7 +1142,12 @@ export default function MailPage() {
   ]
 
   const listNode = (
-    <div ref={listRef} onClickCapture={onListClickCapture} className="flex min-h-0 flex-col gap-2">
+    <div
+      ref={listRef}
+      onClickCapture={onListClickCapture}
+      onContextMenuCapture={onListContextMenuCapture}
+      className="flex min-h-0 flex-col gap-2"
+    >
       <FilterBar
         onSearch={() => {
           setPage(1)
@@ -1217,6 +1293,82 @@ export default function MailPage() {
     </div>
   )
 
+  const contextAllFlagged =
+    !!contextMenu && contextMenu.ids.every((id) => isFlagged(emailById.get(id) ?? threadCache[id]))
+  const contextMenuNode = contextMenu ? (
+    <div
+      ref={contextMenuRef}
+      role="menu"
+      aria-label={t('mail.contextMenu')}
+      style={{
+        left: Math.min(contextMenu.x, Math.max(8, window.innerWidth - 232)),
+        top: Math.min(contextMenu.y, Math.max(8, window.innerHeight - 300)),
+      }}
+      className="fixed z-[60] w-56 rounded-xl border border-border bg-popover p-1 text-popover-foreground shadow-xl"
+    >
+      <MenuAction
+        icon={<MailOpen className="h-4 w-4" />}
+        label={t('mail.action.open')}
+        onClick={() => {
+          const row = rows.find((r) => r.primaryEmailId === contextMenu.primaryId)
+          setContextMenu(null)
+          if (row) void openThread(row)
+        }}
+      />
+      <Can perm="mail:use">
+        <MenuAction
+          icon={<CheckCheck className="h-4 w-4" />}
+          label={t('mail.action.markRead')}
+          onClick={() => {
+            const ids = contextMenu.ids
+            setContextMenu(null)
+            void patchKeywords(ids, seenPatch(true))
+          }}
+        />
+        <MenuAction
+          icon={<MailX className="h-4 w-4" />}
+          label={t('mail.action.markUnread')}
+          onClick={() => {
+            const ids = contextMenu.ids
+            setContextMenu(null)
+            void patchKeywords(ids, seenPatch(false))
+          }}
+        />
+        <MenuAction
+          icon={<Star className="h-4 w-4" />}
+          label={contextAllFlagged ? t('mail.action.unstar') : t('mail.action.star')}
+          onClick={() => {
+            const ids = contextMenu.ids
+            setContextMenu(null)
+            void patchKeywords(ids, flaggedPatch(!contextAllFlagged))
+          }}
+        />
+        <div className="my-1 h-px bg-border" role="separator" />
+        {trashMailbox ? (
+          <MenuAction
+            icon={<Trash2 className="h-4 w-4" />}
+            label={t('mail.action.moveToTrash')}
+            onClick={() => {
+              const ids = contextMenu.ids
+              setContextMenu(null)
+              void moveTo(ids, trashMailbox.id)
+            }}
+          />
+        ) : null}
+        <MenuAction
+          icon={<AlertOctagon className="h-4 w-4" />}
+          label={t('mail.action.delete')}
+          destructive
+          onClick={() => {
+            const ids = contextMenu.ids
+            setContextMenu(null)
+            void destroy(ids)
+          }}
+        />
+      </Can>
+    </div>
+  ) : null
+
   const readerNode = detail ? (
     <ReaderView
       // key = 邮件 id：换邮件时整块重建一次，淡入动效只播一次（同一封刷新不重播）
@@ -1308,6 +1460,7 @@ export default function MailPage() {
           </div>
           {composerNode}
           {oooNode}
+          {contextMenuNode}
         </>
       )
     }
@@ -1332,6 +1485,7 @@ export default function MailPage() {
         {listNode}
         {composerNode}
         {oooNode}
+        {contextMenuNode}
       </PageContainer>
     )
   }
@@ -1366,6 +1520,7 @@ export default function MailPage() {
       </div>
       {composerNode}
       {oooNode}
+      {contextMenuNode}
     </PageContainer>
   )
 }
