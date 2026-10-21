@@ -13,7 +13,7 @@ import { cn } from '@/lib/utils'
 import { accountIdFromSession, firstUsableAccount, sessionHasCapability, useJmapSession, useMailAccounts } from './api'
 import { createEvent, destroyEvent, getCalendars, getEvents, queryEvents, updateEvent, type CalendarEvent } from './calendar'
 import { CAP_CALENDARS } from './jmap'
-import { calendarNameOf, eventEnd, groupEventsByDay, timeLabel, validateNewEvent } from './calendarView'
+import { calendarNameOf, dayKey, eventEnd, groupEventsByDay, monthMatrix, monthRange, timeLabel, validateNewEvent } from './calendarView'
 
 const HORIZON_DAYS = 30
 
@@ -44,8 +44,18 @@ export default function CalendarPage() {
 
   const supported = useMemo(() => sessionHasCapability(session.data, CAP_CALENDARS), [session.data])
   const now = useMemo(() => new Date(), [])
-  const from = useMemo(() => localDateTime(new Date(now.getFullYear(), now.getMonth(), now.getDate())), [now])
-  const to = useMemo(() => localDateTime(new Date(now.getTime() + HORIZON_DAYS * 86400_000)), [now])
+  const [view, setView] = useState<'list' | 'month'>('list')
+  const [cursor, setCursor] = useState(() => new Date(now.getFullYear(), now.getMonth(), 1))
+  // 查询窗口跟着视图走：列表看未来 30 天，月历看整月（多查一点上下月边缘没有意义）
+  const range = useMemo(() => {
+    if (view === 'month') return monthRange(cursor.getFullYear(), cursor.getMonth())
+    return {
+      from: localDateTime(new Date(now.getFullYear(), now.getMonth(), now.getDate())),
+      to: localDateTime(new Date(now.getTime() + HORIZON_DAYS * 86400_000)),
+    }
+  }, [view, cursor, now])
+  const from = range.from
+  const to = range.to
 
   const calendarsQ = useQuery({
     queryKey: ['mail', 'calendars', accountId],
@@ -64,6 +74,23 @@ export default function CalendarPage() {
   })
 
   const calendars = calendarsQ.data ?? []
+  const eventsByDay = useMemo(() => {
+    const m = new Map<string, CalendarEvent[]>()
+    for (const e of eventsQ.data ?? []) {
+      const t = Date.parse(e.start)
+      if (Number.isNaN(t)) continue
+      const k = dayKey(new Date(t))
+      const cur = m.get(k)
+      if (cur) cur.push(e)
+      else m.set(k, [e])
+    }
+    return m
+  }, [eventsQ.data])
+  const weekdays = useMemo(() => {
+    const fmt = new Intl.DateTimeFormat(i18n.language, { weekday: 'short' })
+    // 2026-11-01 是周日：用它生成周日..周六的本地化标签
+    return Array.from({ length: 7 }, (_, i) => fmt.format(new Date(2026, 10, 1 + i)))
+  }, [i18n.language])
   const events = useMemo(() => eventsQ.data ?? [], [eventsQ.data])
   const groups = useMemo(() => groupEventsByDay(events), [events])
 
@@ -174,10 +201,18 @@ export default function CalendarPage() {
         description={t('mail.calendar.description', { days: HORIZON_DAYS })}
         actions={
           supported ? (
-            <Button type="button" onClick={openCreate} disabled={!defaultCalendar}>
-              <Plus className="me-1 h-4 w-4" aria-hidden="true" />
-              {t('mail.calendar.create')}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="button" variant={view === 'list' ? 'default' : 'outline'} onClick={() => setView('list')}>
+                {t('mail.calendar.viewList')}
+              </Button>
+              <Button type="button" variant={view === 'month' ? 'default' : 'outline'} onClick={() => setView('month')}>
+                {t('mail.calendar.viewMonth')}
+              </Button>
+              <Button type="button" onClick={openCreate} disabled={!defaultCalendar}>
+                <Plus className="me-1 h-4 w-4" aria-hidden="true" />
+                {t('mail.calendar.create')}
+              </Button>
+            </div>
           ) : null
         }
       />
@@ -188,6 +223,57 @@ export default function CalendarPage() {
           title={t('mail.calendar.unsupported')}
           description={t('mail.calendar.unsupportedHint')}
         />
+      ) : view === 'month' ? (
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setCursor(new Date(cursor.getFullYear(), cursor.getMonth() - 1, 1))}>
+              {t('mail.calendar.prevMonth')}
+            </Button>
+            <h2 className="text-sm font-medium text-foreground">
+              {new Intl.DateTimeFormat(i18n.language, { year: 'numeric', month: 'long' }).format(cursor)}
+            </h2>
+            <Button type="button" variant="outline" size="sm" onClick={() => setCursor(new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1))}>
+              {t('mail.calendar.nextMonth')}
+            </Button>
+          </div>
+          {eventsQ.isError ? (
+            <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+              {t('mail.calendar.failed')}
+            </p>
+          ) : (
+            <div className="grid grid-cols-7 gap-1">
+              {weekdays.map((w) => (
+                <div key={w} className="px-1 pb-1 text-center text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                  {w}
+                </div>
+              ))}
+              {monthMatrix(cursor.getFullYear(), cursor.getMonth()).flat().map((d) => {
+                const key = dayKey(d)
+                const inMonth = d.getMonth() === cursor.getMonth()
+                const list = eventsByDay.get(key) ?? []
+                return (
+                  <div
+                    key={key}
+                    className={cn(
+                      'min-h-20 rounded-lg border p-1.5 text-start',
+                      inMonth ? 'border-border bg-card' : 'border-transparent bg-muted/30 text-muted-foreground',
+                    )}
+                  >
+                    <div className={cn('num text-xs', inMonth ? 'text-foreground' : 'text-muted-foreground')}>{d.getDate()}</div>
+                    <div className="mt-1 flex flex-col gap-0.5">
+                      {list.slice(0, 2).map((e) => (
+                        <span key={e.id} className="truncate rounded bg-primary/10 px-1 text-[11px] text-foreground">
+                          {timeLabel(e.start)} {e.title || t('mail.calendar.untitled')}
+                        </span>
+                      ))}
+                      {list.length > 2 ? <span className="text-[11px] text-muted-foreground">{t('mail.calendar.moreEvents', { n: list.length - 2 })}</span> : null}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
       ) : eventsQ.isLoading ? (
         <p role="status" className="text-sm text-muted-foreground">
           {t('mail.calendar.loading')}

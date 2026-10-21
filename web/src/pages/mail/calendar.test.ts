@@ -6,6 +6,8 @@ import {
   durationMs,
   eventEnd,
   groupEventsByDay,
+  monthMatrix,
+  monthRange,
   timeLabel,
   validateNewEvent,
 } from './calendarView.ts'
@@ -63,4 +65,19 @@ test('calendarNameOf：从 calendarIds 里挑出展示名', () => {
   assert.equal(calendarNameOf(cals, { calendarIds: { c2: true } }), '个人')
   assert.equal(calendarNameOf(cals, { calendarIds: {} }), '')
   assert.equal(calendarNameOf(cals, { calendarIds: { ghost: true } }), '')
+})
+
+test('monthMatrix：6×7、周日起始、首行对齐到当月 1 日所在周', () => {
+  const grid = monthMatrix(2026, 10) // 2026-11，1 日是周日
+  assert.equal(grid.length, 6)
+  assert.ok(grid.every((w) => w.length === 7))
+  assert.equal(dayKey(grid[0][0]), '2026-11-01')
+  assert.equal(grid[5][6].getMonth(), 11, '固定 6 行，最后一行会落到下个月')
+  const dec = monthMatrix(2026, 11) // 2026-12，1 日是周二
+  assert.equal(dayKey(dec[0][0]), '2026-11-29', '首行要回退到上一月的周日')
+})
+
+test('monthRange：本月 1 日到下月 1 日的墙上时间串', () => {
+  assert.deepEqual(monthRange(2026, 10), { from: '2026-11-01T00:00:00', to: '2026-12-01T00:00:00' })
+  assert.deepEqual(monthRange(2026, 11), { from: '2026-12-01T00:00:00', to: '2027-01-01T00:00:00' }, '跨年')
 })

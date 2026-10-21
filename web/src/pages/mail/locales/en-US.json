@@ -315,7 +315,12 @@
       "deleteTitle": "Delete event",
       "deleteBody": "Delete “{{title}}”? This cannot be undone.",
       "deleteConfirm": "Delete",
-      "fieldCalendar": "Calendar"
+      "fieldCalendar": "Calendar",
+      "viewList": "List",
+      "viewMonth": "Month",
+      "prevMonth": "Previous month",
+      "nextMonth": "Next month",
+      "moreEvents": "{{n}} more"
     }
   }
 }

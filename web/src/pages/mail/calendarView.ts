@@ -74,3 +74,31 @@ export function calendarNameOf(calendars: Pick<Calendar, 'id' | 'name'>[], e: Pi
   if (!id) return ''
   return calendars.find((c) => c.id === id)?.name ?? ''
 }
+
+/**
+ * 月历网格：给定年月（month 从 0 开始），返回 6×7=42 个格子（周日起始），
+ * 格子可能落在上下月——调用方按 `getMonth()` 判断是否高亮本月。
+ * 固定 6 行是为了让切换月份时高度不跳。
+ */
+export function monthMatrix(year: number, month: number): Date[][] {
+  const first = new Date(year, month, 1)
+  const start = new Date(year, month, 1 - first.getDay())
+  const weeks: Date[][] = []
+  for (let w = 0; w < 6; w += 1) {
+    const row: Date[] = []
+    for (let d = 0; d < 7; d += 1) {
+      row.push(new Date(start.getFullYear(), start.getMonth(), start.getDate() + w * 7 + d))
+    }
+    weeks.push(row)
+  }
+  return weeks
+}
+
+/** 某个月的查询窗口：[本月 1 日 00:00, 下月 1 日 00:00) 的墙上时间串 */
+export function monthRange(year: number, month: number): { from: string; to: string } {
+  const p = (n: number) => String(n).padStart(2, '0')
+  const from = `${year}-${p(month + 1)}-01T00:00:00`
+  const next = new Date(year, month + 1, 1)
+  const to = `${next.getFullYear()}-${p(next.getMonth() + 1)}-01T00:00:00`
+  return { from, to }
+}

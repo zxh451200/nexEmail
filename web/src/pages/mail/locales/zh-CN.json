@@ -315,7 +315,12 @@
       "deleteTitle": "删除事件",
       "deleteBody": "删除「{{title}}」？这个操作不可撤销。",
       "deleteConfirm": "删除",
-      "fieldCalendar": "日历"
+      "fieldCalendar": "日历",
+      "viewList": "列表",
+      "viewMonth": "月视图",
+      "prevMonth": "上个月",
+      "nextMonth": "下个月",
+      "moreEvents": "还有 {{n}} 个"
     }
   }
 }
