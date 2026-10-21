@@ -13,7 +13,7 @@ import { cn } from '@/lib/utils'
 import { accountIdFromSession, firstUsableAccount, sessionHasCapability, useJmapSession, useMailAccounts } from './api'
 import { createEvent, destroyEvent, getCalendars, getEvents, queryEvents, updateEvent, type CalendarEvent } from './calendar'
 import { CAP_CALENDARS } from './jmap'
-import { calendarNameOf, dayKey, eventEnd, groupEventsByDay, monthMatrix, monthRange, timeLabel, validateNewEvent } from './calendarView'
+import { calendarNameOf, dayKey, eventEnd, eventStart, eventTimeLabel, groupEventsByDay, monthMatrix, monthRange, timeLabel, validateNewEvent } from './calendarView'
 
 const HORIZON_DAYS = 30
 
@@ -77,9 +77,9 @@ export default function CalendarPage() {
   const eventsByDay = useMemo(() => {
     const m = new Map<string, CalendarEvent[]>()
     for (const e of eventsQ.data ?? []) {
-      const t = Date.parse(e.start)
-      if (Number.isNaN(t)) continue
-      const k = dayKey(new Date(t))
+      const t = eventStart(e)
+      if (!t) continue
+      const k = dayKey(t)
       const cur = m.get(k)
       if (cur) cur.push(e)
       else m.set(k, [e])
@@ -263,7 +263,7 @@ export default function CalendarPage() {
                     <div className="mt-1 flex flex-col gap-0.5">
                       {list.slice(0, 2).map((e) => (
                         <span key={e.id} className="truncate rounded bg-primary/10 px-1 text-[11px] text-foreground">
-                          {timeLabel(e.start)} {e.title || t('mail.calendar.untitled')}
+                          {eventTimeLabel(e)} {e.title || t('mail.calendar.untitled')}
                         </span>
                       ))}
                       {list.length > 2 ? <span className="text-[11px] text-muted-foreground">{t('mail.calendar.moreEvents', { n: list.length - 2 })}</span> : null}
@@ -292,7 +292,7 @@ export default function CalendarPage() {
               <ul className="flex flex-col gap-2">
                 {g.events.map((e) => (
                   <li key={e.id} className="card-edge flex min-h-11 items-start gap-3 rounded-xl border border-border bg-card p-3">
-                    <span className="num w-14 shrink-0 text-sm font-medium text-foreground">{timeLabel(e.start)}</span>
+                    <span className="num w-14 shrink-0 text-sm font-medium text-foreground">{eventTimeLabel(e)}</span>
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-2">
                         <span className="truncate text-sm font-medium text-foreground">{e.title || t('mail.calendar.untitled')}</span>

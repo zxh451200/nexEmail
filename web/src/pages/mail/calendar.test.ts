@@ -5,6 +5,8 @@ import {
   dayKey,
   durationMs,
   eventEnd,
+  eventStart,
+  eventTimeLabel,
   groupEventsByDay,
   monthMatrix,
   monthRange,
@@ -80,4 +82,30 @@ test('monthMatrix：6×7、周日起始、首行对齐到当月 1 日所在周',
 test('monthRange：本月 1 日到下月 1 日的墙上时间串', () => {
   assert.deepEqual(monthRange(2026, 10), { from: '2026-11-01T00:00:00', to: '2026-12-01T00:00:00' })
   assert.deepEqual(monthRange(2026, 11), { from: '2026-12-01T00:00:00', to: '2027-01-01T00:00:00' }, '跨年')
+})
+
+test('eventStart：按事件自己的 timeZone 解释墙上时间（不是浏览器本地）', () => {
+  // 同一墙上时间、不同时区 → 不同瞬间
+  const sh = eventStart({ start: '2026-11-01T10:00:00', timeZone: 'Asia/Shanghai' })
+  const utc = eventStart({ start: '2026-11-01T10:00:00', timeZone: 'UTC' })
+  assert.ok(sh && utc)
+  assert.equal(utc.getTime() - sh.getTime(), 8 * 3600_000, '上海比 UTC 早 8 小时，瞬间应相差 8 小时')
+  assert.equal(utc.getUTCHours(), 10)
+  assert.equal(sh.getUTCHours(), 2)
+})
+
+test('eventStart：没有 timeZone 或解析不了时的兜底', () => {
+  const local = eventStart({ start: '2026-11-01T10:00:00' })
+  assert.equal(local?.getHours(), 10, '没有时区信息就按本地墙上时间解释')
+  assert.equal(eventStart({ start: 'bad', timeZone: 'UTC' }), null)
+  assert.equal(eventStart({ start: '2026-11-01T10:00:00', timeZone: 'Not/AZone' })?.getHours(), 10, '时区非法时退回本地解释，不崩')
+})
+
+test('eventTimeLabel 与 groupEventsByDay 都走同一套时区换算', () => {
+  // 上海 2026-11-01 00:30 = UTC 2026-10-31 16:30：在 UTC 时区里应归到 10-31
+  const e = { id: 'x', start: '2026-11-01T00:30:00', timeZone: 'Asia/Shanghai' }
+  const groups = groupEventsByDay([e])
+  assert.equal(groups.length, 1)
+  // timeLabel 是本地格式化，只断言非空且形如 HH:MM
+  assert.match(eventTimeLabel(e), /^\d{2}:\d{2}$/)
 })

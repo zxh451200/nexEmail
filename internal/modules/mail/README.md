@@ -233,6 +233,8 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
   多日历也已落到界面：创建表单在**有多个日历时**给出目标日历下拉（只有一个时仍显示"会写进默认日历：…"这句）；列表每行显示所属日历名。浏览器验证：下拉里有「默认日历 / 工作日历」，选工作日历建事件后列表显示「工作日历 · …」。
 
   另加了**月视图**（列表 ↔ 月历切换）：纯前端 6×7 网格（周日起始、上下月灰显、每格最多两条事件 + “还有 N 个”），查询窗口随视图切换（列表=未来 30 天，月历=整月）。纯逻辑 `monthMatrix`/`monthRange` 在 `calendarView.ts`，闸在 `calendar.test.ts`；浏览器验证：月视图 42 个日格、事件落在 22 日显示「10:00 周会」、切上月标题变 2026年9月。
+
+  **事件时间按自己的 `timeZone` 换算**：`start` 是墙上时间，以前直接 `Date.parse` 会当成浏览器本地时间——别的时区创建的事件会整体偏几小时。现在 `eventStart` 用 Intl 反解目标时区的偏移再换算（`calendarView.ts`），无 `timeZone` 时按 RFC 8984 解释为本地时间；DST 切换那一小时是这套反解法的固有近似，已在代码里注明。闸：`calendar.test.ts` 的「上海 vs UTC 差 8 小时」「无时区/非法时区兜底」等。
 - **联系人仍是硬阻塞**：`ContactCard/set.create` 带 `emails`/`phones` 能建成功，`ContactCard/get`（默认或显式 `properties`）**都不回这两个字段**；`update {emails}` 也回 `updated:{id:null}` 但读回依旧没有；换 `emailAddresses` 键直接被 `invalidProperties` 拒。→ **在这版服务器上，联系人的邮箱/电话存了读不回，不能做"可编辑联系人"**；要么先查清服务器认的属性（或等上游修复），要么界面只做能读回的名字。
 
   **2026-10-21 二轮探针（把"是不是写法不对"彻底排掉）**：`emails` 的四种写法（带/不带 `@type` 的对象、字符串数组、emails+phones 混合）**全部 `created` 成功**，但读回时：默认属性集只给 `name/@type/version/addressBookIds`，显式 `properties:["emails","phones"]` 与 `properties:["*"]` **都只回 `id`**（连 `name` 也不回了）——也就是说这台服务器的 `ContactCard/get` 对 `properties` 的处理本身就不完整，且 email/phone 根本不出现在任何读回里。`update {emails}` 照样回 `updated:{id:null}`、读回仍旧没有；`ContactCard/query` 的 `filter:{}` 正常，`filter:{text}`/`{name}` 恒空。**结论：这是服务器侧限制（此版本），客户端无法绕过——联系人不做，直到上游修复或给出可用属性名。**
