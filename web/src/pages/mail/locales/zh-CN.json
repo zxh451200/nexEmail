@@ -159,6 +159,12 @@
       "collapsed": "同线程还有 {{count}} 封较早的邮件",
       "loading": "正在载入更早的邮件…"
     },
+    "quickReply": {
+      "title": "快速回复",
+      "to": "回复 {{name}}",
+      "hint": "Ctrl/⌘+Enter 发送",
+      "placeholder": "输入回复…"
+    },
     "compose": {
       "title": "新邮件",
       "titleDraft": "编辑草稿",

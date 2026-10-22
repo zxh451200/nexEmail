@@ -21,6 +21,7 @@ import {
   Paperclip,
   Printer,
   Reply,
+  Send,
   Star,
   CornerDownRight,
 } from 'lucide-react'
@@ -29,6 +30,7 @@ import { toast } from 'sonner'
 import { Can } from '@/framework/auth/Can'
 import { ResponsiveDialog } from '@/framework/components/ResponsiveDialog'
 import { Button } from '@/framework/ui/button'
+import { Textarea } from '@/framework/ui/textarea'
 import { cn } from '@/lib/utils'
 import {
   addressesText,
@@ -74,6 +76,8 @@ export interface ReaderViewProps {
   accountId: Id | null
   /** 本账号与别名的地址：用于外部发件人提示 */
   ownAddresses?: Array<string | null | undefined>
+  /** 快速回复：返回 true 表示已提交并可以清空输入 */
+  onQuickReply?: (email: Email, text: string) => Promise<boolean>
   busy?: boolean
   className?: string
 }
@@ -133,10 +137,13 @@ export function ReaderView({
   mailboxes = [],
   accountId,
   ownAddresses = [],
+  onQuickReply,
   busy,
   className,
 }: ReaderViewProps) {
   const { t, i18n } = useTranslation()
+  const [quickText, setQuickText] = useState('')
+  const [quickBusy, setQuickBusy] = useState(false)
 
   const bodyQ = useEmailBody(accountId, email)
   const body = useMemo(() => bodyQ.data ?? { html: '', text: '' }, [bodyQ.data])
@@ -314,6 +321,18 @@ export function ReaderView({
   const senderName = displayNameOf(sender, t('mail.list.unknownSender'))
   const relation = senderRelation(sender, ownAddresses)
   const rawHeaders = headerRows(email.headers)
+
+  const submitQuickReply = async () => {
+    const text = quickText.trim()
+    if (!text || quickBusy || !onQuickReply) return
+    setQuickBusy(true)
+    try {
+      const ok = await onQuickReply(email, text)
+      if (ok) setQuickText('')
+    } finally {
+      setQuickBusy(false)
+    }
+  }
 
   const copyHeaders = async () => {
     try {
@@ -602,6 +621,45 @@ export function ReaderView({
           </section>
         ) : null}
       </div>
+
+      <Can perm="mail:use">
+        <section
+          className="card-edge shrink-0 rounded-xl border border-border bg-card p-3"
+          aria-label={t('mail.quickReply.title')}
+        >
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-1">
+            <span className="text-xs font-medium text-muted-foreground">
+              {t('mail.quickReply.title')} · {t('mail.quickReply.to', { name: senderName })}
+            </span>
+            <span className="text-[11px] text-muted-foreground">{t('mail.quickReply.hint')}</span>
+          </div>
+          <Textarea
+            className="min-h-20"
+            value={quickText}
+            onChange={(e) => setQuickText(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault()
+                void submitQuickReply()
+              }
+            }}
+            placeholder={t('mail.quickReply.placeholder')}
+            aria-label={t('mail.quickReply.title')}
+            disabled={quickBusy}
+          />
+          <div className="mt-2 flex justify-end">
+            <Button
+              type="button"
+              className="h-11 md:h-9"
+              onClick={() => void submitQuickReply()}
+              disabled={quickBusy || !quickText.trim() || !onQuickReply}
+            >
+              {quickBusy ? <Loader2 className="me-1 h-4 w-4 animate-spin" aria-hidden="true" /> : <Send className="me-1 h-4 w-4" aria-hidden="true" />}
+              {t('mail.action.send')}
+            </Button>
+          </div>
+        </section>
+      </Can>
 
       <ResponsiveDialog
         open={headersOpen}

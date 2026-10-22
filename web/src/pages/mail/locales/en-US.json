@@ -159,6 +159,12 @@
       "collapsed": "{{count}} earlier message(s) in this thread",
       "loading": "Loading earlier messages…"
     },
+    "quickReply": {
+      "title": "Quick reply",
+      "to": "Reply to {{name}}",
+      "hint": "Ctrl/⌘+Enter to send",
+      "placeholder": "Write a reply…"
+    },
     "compose": {
       "title": "New message",
       "titleDraft": "Edit draft",

@@ -18,6 +18,7 @@ import {
   accountIdFromSession,
   applyKeywords,
   dataPlaneFailureText,
+  deliverySummary,
   displayNameOf,
   firstUsableAccount,
   formatBytes,
@@ -25,6 +26,7 @@ import {
   isFlagged,
   isUnread,
   KW_SEEN,
+  reasonKey,
   roleKeyOfMailbox,
   sessionHasCapability,
   snippetFrom,
@@ -50,6 +52,7 @@ import {
   moveEmails,
   queryEmails,
   seenPatch,
+  sendFromDraft,
   setEmailKeywords,
   setEmailMailboxes,
   POLL_INTERVAL_MS,
@@ -57,6 +60,7 @@ import {
   type SetResponseLike,
 } from './jmap'
 import { changesFound } from './changes'
+import { buildQuickReplyPayload } from './quickreply'
 import { mailKeyAction, toggledSeen } from './keyboard'
 import { draggedSelection, rangeSelection } from './selection'
 import { failedUpdateIds, unreadDeltaByMailbox } from './keywords'
@@ -1030,6 +1034,60 @@ export default function MailPage() {
     }
   }, [contextMenu])
 
+  /** 阅读区快速回复：只走现有 JMAP 发送链路，不需要后端新增接口 */
+  const quickReply = async (email: Email, text: string): Promise<boolean> => {
+    if (!accountId) return false
+    if (!identityId || !chosenIdentity) {
+      toast.error(t('mail.compose.noIdentity'))
+      return false
+    }
+    if (!draftsMailbox) {
+      toast.error(t('mail.compose.noDraftsMailbox'))
+      return false
+    }
+    const target = (email.replyTo?.[0]?.email ? email.replyTo[0] : email.from?.[0]) ?? null
+    if (!target?.email) {
+      toast.error(t('mail.compose.needRecipient'))
+      return false
+    }
+    const payload = buildQuickReplyPayload({
+      text,
+      subject: email.subject,
+      from: { email: chosenIdentity.email, name: chosenIdentity.name },
+      to: [{ name: target.name ?? undefined, email: target.email }],
+      messageId: email.messageId,
+      references: email.references,
+      threadId: email.threadId,
+      draftsMailboxId: draftsMailbox.id,
+      signature: chosenIdentity.textSignature,
+    })
+    try {
+      const sent = await sendFromDraft(
+        accountId,
+        { createId: `quick-${Date.now().toString(36)}`, payload },
+        identityId,
+        sentMailbox?.id ?? null,
+      )
+      await refresh()
+      toast.success(t('mail.compose.sent'))
+      const rejected = deliverySummary(sent.delivery).rejected
+      if (rejected.length > 0) {
+        const first = rejected[0]
+        const detail = first.reply || t('mail.compose.deliveryNoReason')
+        toast.error(
+          rejected.length > 1
+            ? t('mail.compose.deliveryRejectedMany', { total: rejected.length, to: first.to, detail })
+            : t('mail.compose.deliveryRejected', { to: first.to, detail }),
+        )
+      }
+      return true
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : ''
+      toast.error(reason ? t('mail.compose.sendFailedReason', { reason: t(reasonKey(reason), { reason }) }) : t('mail.compose.sendFailed'))
+      return false
+    }
+  }
+
   const keywordForHighlight = filters.keyword.trim()
   const highlighted = (text: string): React.ReactNode => {
     if (!keywordForHighlight) return text
@@ -1399,6 +1457,7 @@ export default function MailPage() {
       onToggleFlag={(e, flagged) => void patchKeywords([e.id], flaggedPatch(flagged))}
       onMove={(e, target) => void moveTo([e.id], target)}
       ownAddresses={ownAddresses}
+      onQuickReply={quickReply}
       busy={false}
     />
   ) : (
