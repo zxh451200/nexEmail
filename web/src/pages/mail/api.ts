@@ -492,6 +492,9 @@ export interface MailContact {
   phone: string
   company: string
   notes: string
+  shared: boolean
+  /** 仅创建者可改/删；共享联系人对其他同事只读 */
+  mine: boolean
 }
 
 export interface MailContactInput {
@@ -500,6 +503,7 @@ export interface MailContactInput {
   phone: string
   company: string
   notes: string
+  shared: boolean
 }
 
 export function listContacts(keyword = '', limit = 50): Promise<MailContact[]> {

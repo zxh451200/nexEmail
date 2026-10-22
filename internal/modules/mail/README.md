@@ -352,7 +352,7 @@ JMAP 的 set 方法**"调用成功"不等于"对象写成功"**：失败躺在 `
 - 定时发送：写信框选定时间后，草稿仍保存在 Stalwart，Go 侧 `mail_scheduled_send` 只记录草稿 id、身份、已发送邮箱、时间与主题；worker 每 15 秒抢占到期任务，经现有 JMAP 代理提交，列表可取消。任务表不存正文或凭据；提交失败写 `last_error`，重启时超过 10 分钟仍 `sending` 的任务标失败，避免重复发信。**Rust 邮件服务器未修改。**
 - 稍后处理：邮件右键选时间，移到按需创建的 `Snoozed` 邮箱；Go worker 到点移回收件箱，列表可提前唤醒。任务表 `mail_snooze` 只存邮件 id、时间、收件箱/Snoozed 邮箱 id 与主题，不存正文或凭据；单次最多 50 封。**Rust 邮件服务器未修改。**
 - 多账号切换：同一 NexAdmin 用户的多个已开通邮箱在页头切换；`GET /mail/session?accountId=` 选对应账号，选择记在 localStorage。邮件、日历、客户端配置共用同一选择；切号清空旧 mailbox/page/阅读器状态。后端无需新增接口。
-- 企业通讯录：本地 `mail_contact` 台账（姓名/邮箱/电话/公司/备注）CRUD，写信收件人补全合并邮箱台账与通讯录；**不接 Stalwart ContactCard**（该版本读不回 `emails`/`phones`）。通讯录按用户隔离，接口权限 `mail:use`。
+- 企业通讯录：本地 `mail_contact` 台账（姓名/邮箱/电话/公司/备注）CRUD，写信收件人补全合并邮箱台账与通讯录；**不接 Stalwart ContactCard**（该版本读不回 `emails`/`phones`）。联系人可按用户私有或勾选共享给本租户；共享联系人对其他同事只读，仅创建者可改/删。接口权限 `mail:use`。
 
 **这一轮仍未做**（是取舍，不是漏了）：会话静音。联系人仍受服务器侧 `ContactCard/get` 限制（读不回 `emails`/`phones`）。
 

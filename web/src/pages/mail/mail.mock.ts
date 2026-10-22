@@ -1628,10 +1628,13 @@ interface MockContact {
   phone: string
   company: string
   notes: string
+  shared: boolean
+  mine: boolean
 }
 const mockContacts: MockContact[] = [
-  { id: 'ct-1', name: '李晓玲', email: 'lixl@nexmail.dev', phone: '13800000001', company: 'NexMail', notes: '内部联系人' },
-  { id: 'ct-2', name: 'Chen (外部)', email: 'chen@partner.example', phone: '+86 21 5555 0100', company: 'Partner', notes: '合作方接口联调' },
+  { id: 'ct-1', name: '李晓玲', email: 'lixl@nexmail.dev', phone: '13800000001', company: 'NexMail', notes: '内部联系人', shared: false, mine: true },
+  { id: 'ct-2', name: 'Chen (外部)', email: 'chen@partner.example', phone: '+86 21 5555 0100', company: 'Partner', notes: '合作方接口联调', shared: false, mine: true },
+  { id: 'ct-3', name: '财务共享邮箱', email: 'finance@nexmail.dev', phone: '', company: 'NexMail', notes: '同事共享', shared: true, mine: false },
 ]
 
 defineMock([
@@ -1657,6 +1660,8 @@ defineMock([
         phone: String(body?.phone ?? ''),
         company: String(body?.company ?? ''),
         notes: String(body?.notes ?? ''),
+        shared: !!body?.shared,
+        mine: true,
       }
       mockContacts.push(row)
       return row
@@ -1674,6 +1679,7 @@ defineMock([
         phone: String(body?.phone ?? ''),
         company: String(body?.company ?? ''),
         notes: String(body?.notes ?? ''),
+        shared: !!body?.shared,
       })
       return { id: row.id }
     },

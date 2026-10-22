@@ -13,7 +13,7 @@ import { Input } from '@/framework/ui/input'
 import { Textarea } from '@/framework/ui/textarea'
 import { createContact, deleteContact, listContacts, updateContact, type MailContact, type MailContactInput } from './api'
 
-const EMPTY: MailContactInput = { name: '', email: '', phone: '', company: '', notes: '' }
+const EMPTY: MailContactInput = { name: '', email: '', phone: '', company: '', notes: '', shared: false }
 
 export default function ContactsPage() {
   const { t } = useTranslation()
@@ -40,7 +40,7 @@ export default function ContactsPage() {
   }
   const openEdit = (contact: MailContact) => {
     setEditing(contact)
-    setForm({ name: contact.name, email: contact.email, phone: contact.phone, company: contact.company, notes: contact.notes })
+    setForm({ name: contact.name, email: contact.email, phone: contact.phone, company: contact.company, notes: contact.notes, shared: contact.shared })
     setOpen(true)
   }
 
@@ -81,7 +81,20 @@ export default function ContactsPage() {
   }
 
   const columns: Column<MailContact>[] = [
-    { key: 'name', title: t('mail.contacts.name'), render: (r) => <span className="font-medium text-foreground">{r.name || '—'}</span> },
+    {
+      key: 'name',
+      title: t('mail.contacts.name'),
+      render: (r) => (
+        <span className="flex items-center gap-2">
+          <span className="font-medium text-foreground">{r.name || '—'}</span>
+          {r.shared ? (
+            <span className="rounded-full border border-border bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+              {t('mail.contacts.shared')}
+            </span>
+          ) : null}
+        </span>
+      ),
+    },
     { key: 'email', title: t('mail.contacts.email'), mobile: 'sub', render: (r) => <span className="num">{r.email || '—'}</span> },
     { key: 'phone', title: t('mail.contacts.phone'), mobile: 'hidden', render: (r) => <span className="num">{r.phone || '—'}</span> },
     { key: 'company', title: t('mail.contacts.company'), mobile: 'hidden', render: (r) => r.company || '—' },
@@ -129,16 +142,20 @@ export default function ContactsPage() {
             <EmptyState icon={<Users className="h-6 w-6" aria-hidden="true" />} title={t('mail.contacts.empty')} description={t('mail.contacts.emptyHint')} />
           )
         }
-        rowActions={(r) => (
-          <div className="flex items-center gap-1">
-            <Button type="button" size="icon" variant="ghost" className="h-11 w-11 md:h-9 md:w-9" aria-label={t('mail.contacts.edit')} onClick={() => openEdit(r)}>
-              <Pencil className="h-4 w-4" aria-hidden="true" />
-            </Button>
-            <Button type="button" size="icon" variant="ghost" className="h-11 w-11 md:h-9 md:w-9 text-destructive" aria-label={t('mail.contacts.delete')} onClick={() => void remove(r)}>
-              <Trash2 className="h-4 w-4" aria-hidden="true" />
-            </Button>
-          </div>
-        )}
+        rowActions={(r) =>
+          r.mine ? (
+            <div className="flex items-center gap-1">
+              <Button type="button" size="icon" variant="ghost" className="h-11 w-11 md:h-9 md:w-9" aria-label={t('mail.contacts.edit')} onClick={() => openEdit(r)}>
+                <Pencil className="h-4 w-4" aria-hidden="true" />
+              </Button>
+              <Button type="button" size="icon" variant="ghost" className="h-11 w-11 md:h-9 md:w-9 text-destructive" aria-label={t('mail.contacts.delete')} onClick={() => void remove(r)}>
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+              </Button>
+            </div>
+          ) : (
+            <span className="text-xs text-muted-foreground">{t('mail.contacts.sharedReadOnly')}</span>
+          )
+        }
       />
 
       <ResponsiveDialog
@@ -179,6 +196,18 @@ export default function ContactsPage() {
           <label className="flex flex-col gap-1 text-sm">
             <span className="text-muted-foreground">{t('mail.contacts.notes')}</span>
             <Textarea value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} className="min-h-24" />
+          </label>
+          <label className="flex items-start gap-2 rounded-lg border border-border bg-muted/20 p-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-0.5 h-4 w-4"
+              checked={form.shared}
+              onChange={(e) => setForm((f) => ({ ...f, shared: e.target.checked }))}
+            />
+            <span>
+              <span className="text-foreground">{t('mail.contacts.shared')}</span>
+              <span className="ms-2 text-xs text-muted-foreground">{t('mail.contacts.sharedHint')}</span>
+            </span>
           </label>
         </div>
       </ResponsiveDialog>

@@ -25,6 +25,7 @@ type mailContact struct {
 	Phone   string   `gorm:"column:phone"`
 	Company string   `gorm:"column:company"`
 	Notes   string   `gorm:"column:notes"`
+	Shared  bool     `gorm:"column:shared"`
 }
 
 func (mailContact) TableName() string { return "mail_contact" }
@@ -35,6 +36,7 @@ type contactForm struct {
 	Phone   string `json:"phone"`
 	Company string `json:"company"`
 	Notes   string `json:"notes"`
+	Shared  bool   `json:"shared"`
 }
 
 type contactView struct {
@@ -44,6 +46,9 @@ type contactView struct {
 	Phone   string `json:"phone"`
 	Company string `json:"company"`
 	Notes   string `json:"notes"`
+	Shared  bool   `json:"shared"`
+	/** 只有创建者能改/删；共享联系人对其他同事只读 */
+	Mine bool `json:"mine"`
 }
 
 type contactService struct{ db *gorm.DB }
@@ -63,19 +68,19 @@ func (s *contactService) List(c *gin.Context) {
 	if limit > 200 {
 		limit = 200
 	}
-	q := s.db.WithContext(c.Request.Context()).Where("user_id = ?", cl.UserID)
+	q := s.db.WithContext(c.Request.Context()).Where("user_id = ? OR shared = ?", cl.UserID, true)
 	if kw := strings.TrimSpace(c.Query("keyword")); kw != "" {
 		like := "%" + kw + "%"
 		q = q.Where("name LIKE ? OR email LIKE ? OR company LIKE ?", like, like, like)
 	}
 	var rows []mailContact
-	if err := q.Order("name asc, id asc").Limit(limit).Find(&rows).Error; err != nil {
+	if err := q.Order("shared asc, name asc, id asc").Limit(limit).Find(&rows).Error; err != nil {
 		response.Fail(c, response.Internal().Wrap(err))
 		return
 	}
 	out := make([]contactView, 0, len(rows))
 	for i := range rows {
-		out = append(out, contactToView(&rows[i]))
+		out = append(out, contactToView(&rows[i], int64(rows[i].UserID) == int64(cl.UserID)))
 	}
 	response.OK(c, out)
 }
@@ -91,12 +96,12 @@ func (s *contactService) Create(c *gin.Context) {
 		response.Fail(c, response.BadRequest("error.bad_request"))
 		return
 	}
-	row := &mailContact{UserID: cl.UserID, Name: f.Name, Email: f.Email, Phone: f.Phone, Company: f.Company, Notes: f.Notes}
+	row := &mailContact{UserID: cl.UserID, Name: f.Name, Email: f.Email, Phone: f.Phone, Company: f.Company, Notes: f.Notes, Shared: f.Shared}
 	if err := s.db.WithContext(c.Request.Context()).Create(row).Error; err != nil {
 		response.Fail(c, response.Internal().Wrap(err))
 		return
 	}
-	response.OK(c, contactToView(row))
+	response.OK(c, contactToView(row, true))
 }
 
 func (s *contactService) Update(c *gin.Context) {
@@ -117,7 +122,7 @@ func (s *contactService) Update(c *gin.Context) {
 	}
 	res := s.db.WithContext(c.Request.Context()).Model(&mailContact{}).
 		Where("id = ? AND user_id = ?", id, cl.UserID).
-		Updates(map[string]any{"name": f.Name, "email": f.Email, "phone": f.Phone, "company": f.Company, "notes": f.Notes})
+		Updates(map[string]any{"name": f.Name, "email": f.Email, "phone": f.Phone, "company": f.Company, "notes": f.Notes, "shared": f.Shared})
 	if res.Error != nil {
 		response.Fail(c, response.Internal().Wrap(res.Error))
 		return
@@ -176,7 +181,7 @@ func normalizeContact(f *contactForm) bool {
 	return true
 }
 
-func contactToView(row *mailContact) contactView {
+func contactToView(row *mailContact, mine bool) contactView {
 	return contactView{
 		ID:      strconv.FormatInt(int64(row.ID), 10),
 		Name:    row.Name,
@@ -184,5 +189,7 @@ func contactToView(row *mailContact) contactView {
 		Phone:   row.Phone,
 		Company: row.Company,
 		Notes:   row.Notes,
+		Shared:  row.Shared,
+		Mine:    mine,
 	}
 }
