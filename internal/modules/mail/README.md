@@ -38,13 +38,13 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 
 对部署方是一句话：**生产那台 Stalwart 必须完成过正常的 web 安装（bootstrap）**，`NEXADMIN_MAIL_ADMIN_USER/PASSWORD` 填安装时创建的管理员；把 recovery 播种的实例当生产实例交出去，等于交付一个开不出邮箱的系统。
 **但这是生产配置要求，不是验证限制**（2026-10-19 更正我自己写早的一条结论）：把 `NEXADMIN_MAIL_URL` 指到 recovery 端口、管理凭据填 recovery 管理员，**后端管理面这条链完整跑得通**——同一台 scratch 实例上实测走完「向导初始化 → 建域 `e2e.test` → 建邮箱行 → `POST /mailaccounts/:id/provision` 返回 `provisioned:true`（回读 `stalwartAccountId=e`、`stalwartDomainId=c`、`lastSyncAt` 有值）→ `POST .../passwords` 拿到一次性口令」，全程 200；随后 `GET /mail/accounts`、`GET /mail/session` 都正常，session 的 `apiUrl=/api/v1/mail/jmap`、`downloadUrl=/api/v1/mail/blob/{accountId}/{blobId}?type={type}&name={name}`，客户端的 `firstUsableAccount` + `accountIdFromSession` 在真实回包上挑出 `accountId="e"`。
-**这条能力的边界要看 store（两处观测不同，别当通用结论）**：上面那次用的是**先前跑过正常模式**的 store，recovery 端口对普通账号也供数据面；而今晚在一份**只经 recovery 播种、从未进过正常模式**的新 store 上（域名 `p2.test`），普通账号打 `/jmap/session` 与 `POST /jmap/` 一律 `403 You do not have enough permissions`，只有 recovery 管理员能用管理对象。所以「把 URL 指到 recovery 端口就能验普通用户视角」这句不要照抄——要验普通用户的数据面，仍需一台正常模式实例；挪不开端口（`STALWART_*` 改不动，`x:NetworkListener/set` 的 `bind` 六种形状全被拒：数组/字符串/索引 map/`{host,port}` 报 `Invalid value|key for object property ["bind"]`，`endpoint` 报 `Invalid property`；只播种过的 store 上 `x:NetworkListener/get` 是空列表，说明端口来自内建默认值）。
+**这条能力的边界要看 store（两处观测不同，别当通用结论）**：上面那次用的是**先前跑过正常模式**的 store，recovery 端口对普通账号也供数据面；而今晚在一份**只经 recovery 播种、从未进过正常模式**的新 store 上（域名 `p2.test`），普通账号打 `/jmap/session` 与 `POST /jmap/` 一律 `403 You do not have enough permissions`，只有 recovery 管理员能用管理对象。所以「把 URL 指到 recovery 端口就能验普通用户视角」这句不要照抄——要验普通用户的数据面，仍需一台正常模式实例。正常模式默认监听 8080，但**端口可以提前在 recovery 态改掉**（2026-10-23 实测，纠正此前「六种形状全被拒」的结论）：`x:NetworkListener/set` 的 `bind` 是 `Map<SocketAddr>`，序列化成 **set 形式** `{"127.0.0.1:18082": true}`（数组/索引 map/`{host,port}` 都会报 `Invalid key/value for object property ["bind"]`）；建出显式 listener 后重启正常模式，默认监听器不再补建（`defaults.rs` 只在 `count_object(NetworkListener)==0` 时建），于是只绑 18082，8080 留给本机其它服务。
 **怎么在本机起一台「正常模式 + 可用普通账号」的实例（2026-10-20 实测走通，取代此前"只能靠人工安装"的结论）**：
 
 1. `stalwart.exe -c cfg.json`（cfg.json 是数据存储定义，如 `{"@type":"Sqlite","path":"…/main.db"}`），**同时**设 `STALWART_HOSTNAME` 与 `STALWART_RECOVERY_ADMIN=admin:<自定口令>`（钉住管理员，免去一次性口令）；
 2. 等 `/admin/` 返回 200（首次启动它会从 GitHub 下载 WebUI；下载成功才有管理界面）；
 3. 用该管理员经**管理面 JMAP** 建域与账号即可（`x:Domain/set`、`x:Account/set` —— 这一态下它们可用；纯 bootstrap 态会被 `only allowed in bootstrap mode` 拒，而试图 `x:Bootstrap/set` 更新则恒回 `data store already initialized`，两条老路都不通）；
-4. **停掉，去掉 `STALWART_RECOVERY_ADMIN` 再启同一份 store** → 正常模式：8080 + 25/443/465/993/995/4190 全部起来，普通账号的**数据面可用**（用账号自己的 Basic 打 `/jmap/`）。
+4. **停掉，去掉 `STALWART_RECOVERY_ADMIN` 再启同一份 store** → 正常模式：默认监听 8080 + 25/443/465/993/995/4190 全部起来，普通账号的**数据面可用**（用账号自己的 Basic 打 `/jmap/`）。8080 被占用时，在第 3 步顺手用上面的 `x:NetworkListener/set` 建一个 18082 的 HTTP listener，重启后只绑它（不用抢 8080）。
    注意：recovery/钉住的管理员**只在那一态有效**，正常模式下它 401（实测）。
 
 **开通并发是已知限制**（没有自动测试覆盖）：`doProvision` 只在开头查一次「是否已开通」，两个并发请求可能都通过这项检查、各自去上游建号。末步落库现在要求恰好命中 1 行，所以第二个写会被拒——但它已经在上游建出了第二个账号，留下孤儿。彻底的修法是入口按账号加互斥/幂等键，并补上「失败时回收上游账号」；在那之前，**同一账号的开通必须由调用方串行化**（别并发点）。
@@ -71,7 +71,7 @@ V1 = 企业内部自用邮箱 webmail。邮件协议、存储、MIME、DKIM/SPF/
 | DKIM | 建域时 Stalwart **自动生成** DKIM 密钥，selector 模板 `v{version}-{algorithm}-{date-%Y%m%d}`，日志里可见 `dkim.signature-created`。体检页不再要求人工抄这个值：`dkim_selector` **留空时**会用 `x:Domain/get` 的 `dnsZoneFile` 现解析（两个 selector 里优先 RSA，与多数检查工具一致），所以换密钥后不需要再改后台字段；**填了就以人工值为准**（管理员可能要查旧选择器），两条都解析不到才退回按 `default` 查 |
 | 管理面隔离 | 普通用户拿不到 `urn:stalwart:jmap` 能力，管理面对数据面不可达。**但实测账号级 `accountCapabilities` 里带着 `urn:stalwart:jmap`**，所以只洗顶层 `capabilities` 会漏一半——代理把**任何一层**的 `urn:stalwart:*` 键都摘掉（`rewrite.go` 的 `scrubAbsoluteURLs`） |
 | session 取址 | `GET {base}/.well-known/jmap` 实测 **307 跳到 `{base}/jmap/session`**；代理跟跳（同主机校验），两处都拿得到同一份文档 |
-| 默认 HTTP 监听 | 装机后默认监听 **8080**——正好撞上开发机上已在跑的后台。`STALWART_*` 环境变量**改不动它**，必须用 `x:NetworkListener/set` 改 store 里的配置再重启（联调时先确认这一点，别把别人的端口占了） |
+| 默认 HTTP 监听 | 装机后默认监听 **8080**。`STALWART_*` 环境变量改不动它；在 recovery 态用 `x:NetworkListener/set` 建显式 listener（`bind` 写成 `{"IP:端口": true}` 的 set 形式）再重启正常模式，就只绑自定义端口，默认 8080 不再补建 |
 
 ### 数据面写路径与查询的实测形状（2026-10-19 补，0.16.26 单机）
 
