@@ -601,3 +601,32 @@ export function createScheduledSend(input: ScheduledSendInput): Promise<Schedule
 export function cancelScheduledSend(id: Id): Promise<unknown> {
   return api.del(`/mail/scheduled/${encodeURIComponent(String(id))}`)
 }
+
+/* ------------------------------- 稍后处理 ------------------------------- */
+
+export interface SnoozeTask {
+  id: string
+  subject: string
+  /** RFC3339（UTC） */
+  wakeAt: string
+  status: 'pending' | 'sending' | 'done' | 'failed' | 'canceled'
+  emailId: string
+  error?: string
+}
+
+export interface SnoozeItem {
+  emailId: Id
+  subject: string
+}
+
+export function createSnooze(accountId: Id, items: SnoozeItem[], wakeAt: string): Promise<SnoozeTask[]> {
+  return api.post<SnoozeTask[]>('/mail/snooze', { accountId, items, wakeAt })
+}
+
+export function listSnoozes(): Promise<SnoozeTask[]> {
+  return api.get<SnoozeTask[]>('/mail/snooze')
+}
+
+export function cancelSnooze(id: Id): Promise<unknown> {
+  return api.del(`/mail/snooze/${encodeURIComponent(String(id))}`)
+}

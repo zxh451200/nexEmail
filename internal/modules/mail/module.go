@@ -129,6 +129,13 @@ func (module) Register(r *gin.RouterGroup, d *core.Deps) {
 	r.POST("/mail/scheduled", core.Perm("mail:use"), lim, scheduledAudit("create"), sched.Create)
 	r.DELETE("/mail/scheduled/:id", core.Perm("mail:use"), lim, scheduledAudit("cancel"), sched.Cancel)
 
+	// 稍后处理：移到 Snoozed 邮箱，到点移回收件箱；同样只改 Go/JMAP。
+	snooze := newSnoozeService(d.DB, d.Log, svc, px)
+	snooze.Start(d.OnClose)
+	r.GET("/mail/snooze", core.Perm("mail:use"), lim, snooze.List)
+	r.POST("/mail/snooze", core.Perm("mail:use"), lim, scheduledAudit("snooze"), snooze.Create)
+	r.DELETE("/mail/snooze/:id", core.Perm("mail:use"), lim, scheduledAudit("unsnooze"), snooze.Cancel)
+
 	// 收件人补全：走邮箱台账，不走后台用户表（GET /users 要 user:list，
 	// 而「能把邮件发给同事」不该以「能翻后台用户」为前提）。只回显示名与地址。
 	r.GET("/mail/recipients", core.Perm("mail:use"), lim, func(c *gin.Context) {

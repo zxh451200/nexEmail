@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertOctagon, Archive, CheckCheck, Clock, CornerDownRight, Folder, Inbox, MailOpen, MailX, Plus, RefreshCw, Search, Star, Trash2, X } from 'lucide-react'
+import { AlarmClock, AlertOctagon, Archive, CheckCheck, Clock, CornerDownRight, Folder, Inbox, MailOpen, MailX, Plus, RefreshCw, Search, Star, Trash2, X } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -23,6 +23,7 @@ import {
   firstUsableAccount,
   formatBytes,
   formatReceivedAt,
+  type SnoozeItem,
   isFlagged,
   isUnread,
   KW_SEEN,
@@ -72,6 +73,8 @@ import { buildThreadTrees, threadRows } from './threads'
 import ReaderView from './ReaderView'
 import Composer, { type ComposerSeed } from './Composer'
 import ScheduledDialog from './ScheduledDialog'
+import SnoozeDialog from './SnoozeDialog'
+import SnoozeListDialog from './SnoozeListDialog'
 import OooCard from './OooCard'
 import MailboxManager from './MailboxManager'
 
@@ -245,6 +248,9 @@ export default function MailPage() {
   const [composerSeed, setComposerSeed] = useState<ComposerSeed>({})
   const [oooOpen, setOooOpen] = useState(false)
   const [scheduledOpen, setScheduledOpen] = useState(false)
+  const [snoozeOpen, setSnoozeOpen] = useState(false)
+  const [snoozeListOpen, setSnoozeListOpen] = useState(false)
+  const [snoozeItems, setSnoozeItems] = useState<SnoozeItem[]>([])
   const listRef = useRef<HTMLDivElement | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const contextMenuRef = useRef<HTMLDivElement | null>(null)
@@ -1411,6 +1417,19 @@ export default function MailPage() {
             void patchKeywords(ids, flaggedPatch(!contextAllFlagged))
           }}
         />
+        <MenuAction
+          icon={<AlarmClock className="h-4 w-4" />}
+          label={t('mail.snooze.button')}
+          onClick={() => {
+            const items = contextMenu.ids.map((id) => ({
+              emailId: id,
+              subject: emailById.get(id)?.subject ?? threadCache[id]?.subject ?? '',
+            }))
+            setContextMenu(null)
+            setSnoozeItems(items)
+            setSnoozeOpen(true)
+          }}
+        />
         <div className="my-1 h-px bg-border" role="separator" />
         {trashMailbox ? (
           <MenuAction
@@ -1493,6 +1512,10 @@ export default function MailPage() {
           <Clock className="me-1 h-4 w-4" aria-hidden="true" />
           {t('mail.scheduledList.button')}
         </Button>
+        <Button type="button" variant="outline" onClick={() => setSnoozeListOpen(true)}>
+          <AlarmClock className="me-1 h-4 w-4" aria-hidden="true" />
+          {t('mail.snoozeList.title')}
+        </Button>
       </Can>
       {selected.length > 0 ? (
         <Button type="button" variant="ghost" onClick={() => setSelected([])}>
@@ -1530,6 +1553,20 @@ export default function MailPage() {
   )
   const oooNode = <ResponsiveOoo open={oooOpen} onOpenChange={setOooOpen} accountId={accountId} />
   const scheduledNode = <ScheduledDialog open={scheduledOpen} onOpenChange={setScheduledOpen} />
+  const snoozeNode = (
+    <SnoozeDialog
+      open={snoozeOpen}
+      onOpenChange={setSnoozeOpen}
+      accountId={accountId}
+      items={snoozeItems}
+      onDone={() => {
+        setSelected([])
+        void qc.invalidateQueries({ queryKey: ['mail', 'snooze'] })
+        void refresh()
+      }}
+    />
+  )
+  const snoozeListNode = <SnoozeListDialog open={snoozeListOpen} onOpenChange={setSnoozeListOpen} />
 
   if (isMobile) {
     // 手机：卡片列表 + 全屏阅读
@@ -1542,6 +1579,8 @@ export default function MailPage() {
           {composerNode}
           {oooNode}
           {scheduledNode}
+          {snoozeNode}
+          {snoozeListNode}
           {contextMenuNode}
         </>
       )
@@ -1568,6 +1607,8 @@ export default function MailPage() {
         {composerNode}
         {oooNode}
         {scheduledNode}
+        {snoozeNode}
+        {snoozeListNode}
         {contextMenuNode}
       </PageContainer>
     )
@@ -1604,6 +1645,8 @@ export default function MailPage() {
       {composerNode}
       {oooNode}
       {scheduledNode}
+      {snoozeNode}
+      {snoozeListNode}
       {contextMenuNode}
     </PageContainer>
   )

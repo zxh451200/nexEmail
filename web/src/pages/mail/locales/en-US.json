@@ -165,6 +165,34 @@
       "hint": "Ctrl/⌘+Enter to send",
       "placeholder": "Write a reply…"
     },
+    "snooze": {
+      "button": "Snooze",
+      "title": "Snooze",
+      "description": "{{n}} message(s) will return to Inbox at the chosen time.",
+      "wakeAt": "Wake at",
+      "confirm": "Snooze until",
+      "created": "Snoozed; will return to Inbox at {{at}}",
+      "failed": "Could not snooze; please retry",
+      "invalid": "Choose a future time"
+    },
+    "snoozeList": {
+      "title": "Snoozed messages",
+      "loading": "Loading snoozed messages…",
+      "failed": "Could not load snoozed messages",
+      "empty": "No snoozed messages",
+      "emptyHint": "Use “Snooze” in a message's context menu.",
+      "cancel": "Wake now",
+      "cancelConfirmTitle": "Wake this message now?",
+      "cancelConfirmBody": "The message will return to Inbox immediately.",
+      "cancelled": "Message woken up",
+      "cancelFailed": "Could not wake the message",
+      "error": "Reason: {{reason}}",
+      "status": {
+        "pending": "Waiting",
+        "sending": "Waking",
+        "failed": "Failed"
+      }
+    },
     "scheduledList": {
       "title": "Scheduled sends",
       "button": "Scheduled",

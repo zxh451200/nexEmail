@@ -165,6 +165,34 @@
       "hint": "Ctrl/⌘+Enter 发送",
       "placeholder": "输入回复…"
     },
+    "snooze": {
+      "button": "稍后处理",
+      "title": "稍后处理",
+      "description": "已选 {{n}} 封邮件，到点会回到收件箱。",
+      "wakeAt": "唤醒时间",
+      "confirm": "稍后提醒",
+      "created": "已稍后处理，将于 {{at}} 回到收件箱",
+      "failed": "稍后处理失败，请重试",
+      "invalid": "请选择未来的时间"
+    },
+    "snoozeList": {
+      "title": "稍后处理",
+      "loading": "正在读取稍后处理…",
+      "failed": "稍后处理读取失败",
+      "empty": "没有待唤醒的邮件",
+      "emptyHint": "在邮件右键菜单里选择「稍后处理」。",
+      "cancel": "提前唤醒",
+      "cancelConfirmTitle": "提前唤醒这封邮件？",
+      "cancelConfirmBody": "邮件会立即回到收件箱。",
+      "cancelled": "已提前唤醒",
+      "cancelFailed": "提前唤醒失败",
+      "error": "原因：{{reason}}",
+      "status": {
+        "pending": "等待唤醒",
+        "sending": "正在唤醒",
+        "failed": "唤醒失败"
+      }
+    },
     "scheduledList": {
       "title": "定时发送",
       "button": "定时发送",

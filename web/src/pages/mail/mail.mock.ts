@@ -1569,3 +1569,53 @@ defineMock([
     },
   },
 ])
+
+/* ------------------------------ 稍后处理 ------------------------------ */
+interface MockSnooze {
+  id: string
+  emailId: string
+  subject: string
+  wakeAt: string
+  status: 'pending' | 'sending' | 'done' | 'failed' | 'canceled'
+  error?: string
+}
+const snoozedTasks: MockSnooze[] = []
+
+defineMock([
+  {
+    method: 'GET',
+    url: '/mail/snooze',
+    handler: () => snoozedTasks.filter((row) => row.status !== 'canceled' && row.status !== 'done'),
+  },
+  {
+    method: 'POST',
+    url: '/mail/snooze',
+    handler: ({ body }) => {
+      const wakeAt = String(body?.wakeAt ?? '')
+      const items = Array.isArray(body?.items) ? body.items : []
+      if (!wakeAt || Number.isNaN(Date.parse(wakeAt)) || items.length === 0) return mockError(400, 'bad snooze')
+      const rows = items.map((item: { emailId?: string; subject?: string }) => {
+        const row: MockSnooze = {
+          id: genId(),
+          emailId: String(item.emailId ?? ''),
+          subject: String(item.subject ?? ''),
+          wakeAt,
+          status: 'pending',
+        }
+        snoozedTasks.push(row)
+        return row
+      })
+      return rows
+    },
+  },
+  {
+    method: 'DELETE',
+    url: '/mail/snooze/:id',
+    handler: ({ params }) => {
+      const row = snoozedTasks.find((x) => x.id === params.id)
+      if (!row) return mockError(404, 'snooze not found')
+      row.status = 'canceled'
+      return { id: row.id }
+    },
+  },
+])
