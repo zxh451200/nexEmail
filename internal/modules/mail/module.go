@@ -136,6 +136,13 @@ func (module) Register(r *gin.RouterGroup, d *core.Deps) {
 	r.POST("/mail/snooze", core.Perm("mail:use"), lim, scheduledAudit("snooze"), snooze.Create)
 	r.DELETE("/mail/snooze/:id", core.Perm("mail:use"), lim, scheduledAudit("unsnooze"), snooze.Cancel)
 
+	// 企业通讯录：本地台账（Stalwart ContactCard/get 读不回邮箱/电话，不复用上游联系人）。
+	contacts := newContactService(d.DB)
+	r.GET("/mail/contacts", core.Perm("mail:use"), lim, contacts.List)
+	r.POST("/mail/contacts", core.Perm("mail:use"), lim, scheduledAudit("contact-create"), contacts.Create)
+	r.PUT("/mail/contacts/:id", core.Perm("mail:use"), lim, scheduledAudit("contact-update"), contacts.Update)
+	r.DELETE("/mail/contacts/:id", core.Perm("mail:use"), lim, scheduledAudit("contact-delete"), contacts.Delete)
+
 	// 收件人补全：走邮箱台账，不走后台用户表（GET /users 要 user:list，
 	// 而「能把邮件发给同事」不该以「能翻后台用户」为前提）。只回显示名与地址。
 	r.GET("/mail/recipients", core.Perm("mail:use"), lim, func(c *gin.Context) {

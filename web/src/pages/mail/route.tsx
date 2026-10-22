@@ -26,6 +26,13 @@ export const routes: ModuleRoute[] = [
     menu: { title: 'mail.calendar.menu', icon: 'CalendarDays', order: 111, group: 'content' },
   },
   {
+    // 企业通讯录：本地台账，不复用 Stalwart ContactCard
+    path: 'mail/contacts',
+    component: lazy(() => import('./ContactsPage')),
+    perm: 'mail:use',
+    menu: { title: 'mail.contacts.menu', icon: 'Users', order: 114, group: 'content' },
+  },
+  {
     path: 'mail/setup',
     component: lazy(() => import('./ClientSetupPage')),
     perm: 'mail:view',

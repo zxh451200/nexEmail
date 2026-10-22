@@ -1619,3 +1619,73 @@ defineMock([
     },
   },
 ])
+
+/* ------------------------------ 企业通讯录 ------------------------------ */
+interface MockContact {
+  id: string
+  name: string
+  email: string
+  phone: string
+  company: string
+  notes: string
+}
+const mockContacts: MockContact[] = [
+  { id: 'ct-1', name: '李晓玲', email: 'lixl@nexmail.dev', phone: '13800000001', company: 'NexMail', notes: '内部联系人' },
+  { id: 'ct-2', name: 'Chen (外部)', email: 'chen@partner.example', phone: '+86 21 5555 0100', company: 'Partner', notes: '合作方接口联调' },
+]
+
+defineMock([
+  {
+    method: 'GET',
+    url: '/mail/contacts',
+    handler: ({ query }) => {
+      const kw = String(query.keyword ?? '').trim().toLowerCase()
+      const limit = Math.min(Number(query.limit) || 50, 200)
+      return mockContacts
+        .filter((c) => !kw || [c.name, c.email, c.company].some((v) => v.toLowerCase().includes(kw)))
+        .slice(0, limit)
+    },
+  },
+  {
+    method: 'POST',
+    url: '/mail/contacts',
+    handler: ({ body }) => {
+      const row: MockContact = {
+        id: genId(),
+        name: String(body?.name ?? ''),
+        email: String(body?.email ?? ''),
+        phone: String(body?.phone ?? ''),
+        company: String(body?.company ?? ''),
+        notes: String(body?.notes ?? ''),
+      }
+      mockContacts.push(row)
+      return row
+    },
+  },
+  {
+    method: 'PUT',
+    url: '/mail/contacts/:id',
+    handler: ({ params, body }) => {
+      const row = mockContacts.find((c) => c.id === params.id)
+      if (!row) return mockError(404, 'contact not found')
+      Object.assign(row, {
+        name: String(body?.name ?? ''),
+        email: String(body?.email ?? ''),
+        phone: String(body?.phone ?? ''),
+        company: String(body?.company ?? ''),
+        notes: String(body?.notes ?? ''),
+      })
+      return { id: row.id }
+    },
+  },
+  {
+    method: 'DELETE',
+    url: '/mail/contacts/:id',
+    handler: ({ params }) => {
+      const i = mockContacts.findIndex((c) => c.id === params.id)
+      if (i < 0) return mockError(404, 'contact not found')
+      mockContacts.splice(i, 1)
+      return { id: params.id }
+    },
+  },
+])

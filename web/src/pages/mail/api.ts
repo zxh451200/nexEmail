@@ -466,8 +466,56 @@ export interface Recipient {
  * 刻意不用后台的 GET /users：那条要 user:list 权限，「能把邮件发给同事」不该以
  * 「能翻后台用户表」为前提，而且它回的是用户行（含 id、用户名），邮箱侧用不上。
  */
-export function searchRecipients(keyword: string, limit = 8) {
-  return api.get<Recipient[]>('/mail/recipients', { keyword, limit })
+export async function searchRecipients(keyword: string, limit = 8) {
+  // 收件人补全同时查邮箱台账与本地企业通讯录；通讯录接口失败不能把同事补全一起拖死。
+  const [directory, contacts] = await Promise.all([
+    api.get<Recipient[]>('/mail/recipients', { keyword, limit }),
+    api.get<MailContact[]>('/mail/contacts', { keyword, limit }).catch(() => [] as MailContact[]),
+  ])
+  const out = [...(directory ?? [])]
+  const seen = new Set(out.map((r) => (r.email ?? '').toLowerCase()))
+  for (const c of contacts ?? []) {
+    const email = (c.email ?? '').trim()
+    if (!email || seen.has(email.toLowerCase())) continue
+    seen.add(email.toLowerCase())
+    out.push({ email, displayName: c.name || c.company || '' })
+  }
+  return out
+}
+
+/* ------------------------------- 企业通讯录 ------------------------------- */
+
+export interface MailContact {
+  id: string
+  name: string
+  email: string
+  phone: string
+  company: string
+  notes: string
+}
+
+export interface MailContactInput {
+  name: string
+  email: string
+  phone: string
+  company: string
+  notes: string
+}
+
+export function listContacts(keyword = '', limit = 50): Promise<MailContact[]> {
+  return api.get<MailContact[]>('/mail/contacts', { keyword: keyword || undefined, limit })
+}
+
+export function createContact(input: MailContactInput): Promise<MailContact> {
+  return api.post<MailContact>('/mail/contacts', input)
+}
+
+export function updateContact(id: Id, input: MailContactInput): Promise<unknown> {
+  return api.put(`/mail/contacts/${encodeURIComponent(String(id))}`, input)
+}
+
+export function deleteContact(id: Id): Promise<unknown> {
+  return api.del(`/mail/contacts/${encodeURIComponent(String(id))}`)
 }
 
 /* ------------------------------------------------------------------ */
