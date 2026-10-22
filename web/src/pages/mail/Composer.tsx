@@ -42,6 +42,8 @@ import { bodySource, textToHtml } from './composebody'
 import { shouldWarnMissingAttachment } from './composecheck'
 
 const AUTOSAVE_MS = 900
+/** 发送前撤销窗口：草稿先落盘，倒计时结束才提交 */
+const UNDO_SEND_MS = 5000
 
 export type ComposerSaveState = 'idle' | 'saving' | 'saved' | 'error'
 
@@ -220,6 +222,9 @@ export function Composer({
   const seqRef = useRef(0)
   /** 草稿写入的串行闸：见 writeDraft 的注释 */
   const writeChain = useRef<Promise<void>>(Promise.resolve())
+  /** 撤销发送的倒计时；非空时内容锁定，关闭被拦下 */
+  const pendingSendRef = useRef<number | null>(null)
+  const formRef = useRef<HTMLDivElement | null>(null)
 
   const quote = useMemo(() => buildQuote(seed.replyTo, (k, o) => t(k, o)), [seed.replyTo, t])
   const signature = useMemo(() => signatureParts(signatureRaw), [signatureRaw])
@@ -250,6 +255,28 @@ export function Composer({
     setSaveError(null)
     setAttachments([])
   }, [open, seed])
+
+  // 倒计时/提交期间锁住正文与收件人，避免用户在“已保存待发送”的 5 秒里继续改内容。
+  useEffect(() => {
+    const el = formRef.current
+    if (!el) return
+    if (sending) {
+      el.setAttribute('inert', '')
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    } else {
+      el.removeAttribute('inert')
+    }
+  }, [sending])
+
+  useEffect(
+    () => () => {
+      if (pendingSendRef.current) {
+        window.clearTimeout(pendingSendRef.current)
+        pendingSendRef.current = null
+      }
+    },
+    [],
+  )
 
   const hasBody = html.trim().length > 0 || text.trim().length > 0
 
@@ -512,6 +539,49 @@ export function Composer({
     scheduleSave()
   }
 
+  /** 倒计时结束后的真正提交；草稿已经在倒计时开始前落盘 */
+  const commitSend = async (accId: Id, submitId: Id, idId: Id) => {
+    pendingSendRef.current = null
+    try {
+      const sent = await sendFromDraft(accId, { draftEmailId: submitId }, idId, sentMailboxId ?? null)
+      dirtyRef.current = false
+      if (!sent.movedToSent) toast.warning(t('mail.compose.sentButDraftStays'))
+      else toast.success(t('mail.compose.sent'))
+      const rejected = deliverySummary(sent.delivery).rejected
+      if (rejected.length > 0) {
+        const first = rejected[0]
+        const detail = first.reply || t('mail.compose.deliveryNoReason')
+        toast.error(
+          rejected.length > 1
+            ? t('mail.compose.deliveryRejectedMany', { total: rejected.length, to: first.to, detail })
+            : t('mail.compose.deliveryRejected', { to: first.to, detail }),
+        )
+      }
+      onSettled?.()
+      onOpenChange(false)
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : ''
+      if (isStateMismatch(e)) {
+        stateRef.current = null
+        toast.error(t('mail.compose.stateConflictFailed'))
+      } else {
+        toast.error(reason ? t('mail.compose.sendFailedReason', { reason: t(reasonKey(reason), { reason }) }) : t('mail.compose.sendFailed'))
+      }
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const undoSend = () => {
+    if (pendingSendRef.current) {
+      window.clearTimeout(pendingSendRef.current)
+      pendingSendRef.current = null
+    }
+    setSending(false)
+    onSettled?.()
+    toast.info(t('mail.compose.sendUndone'))
+  }
+
   const onSend = async () => {
     if (!accountId) return
     if (!to.length && !cc.length && !bcc.length) {
@@ -559,15 +629,15 @@ export function Composer({
       window.clearTimeout(saveTimer.current)
       saveTimer.current = null
     }
+    const accId = accountId
+    const idId = identityId
     setSending(true)
     try {
+      // 撤销发送的前提是内容已经安全落盘：先写草稿，再开始 5 秒倒计时。
+      let submitId: Id
       const existing = draftIdRef.current
-      let sent: Awaited<ReturnType<typeof sendFromDraft>> | null = null
       if (existing) {
-        // 已有草稿：先把它更新成最新内容再提交。更新失败必须**中止发送**：
-        // 以前这里 .catch(() => null) 把失败吞掉，结果发出的可能是编辑器里的旧版本，
-        // 而用户看到的仍是「已发送」。writeDraft 里已含 stateMismatch 的自愈重试。
-        const pushed = await writeDraft(accountId, { updateId: existing, payload })
+        const pushed = await writeDraft(accId, { updateId: existing, payload })
         if (!pushed.ok) {
           toast.error(
             pushed.conflicted
@@ -576,56 +646,56 @@ export function Composer({
           )
           setSaveState('error')
           setSaveError(pushed.conflicted ? t('mail.compose.stateConflictFailed') : t(reasonKey(pushed.reason), { reason: pushed.reason }))
+          setSending(false)
           return
         }
-        // 保存是重建 ⇒ 现在这封草稿的真实 id 可能已经换了。提交必须用新 id，
-        // 拿旧 id 去提交等于把一封已经不存在的邮件交给服务器。
-        const submitId = pushed.emailId ?? existing
+        submitId = pushed.emailId ?? existing
         draftIdRef.current = submitId
         if (pushed.leftover) toast.info(t('mail.compose.draftCopyLeft'))
-        sent = await sendFromDraft(accountId, { draftEmailId: submitId }, identityId, sentMailboxId ?? null)
       } else {
         const createId = `send-${Date.now().toString(36)}`
-        sent = await sendFromDraft(accountId, { createId, payload }, identityId, sentMailboxId ?? null)
+        const created = await writeDraft(accId, { createId, payload })
+        if (!created.ok) {
+          toast.error(t('mail.compose.sendFailedReason', { reason: t(reasonKey(created.reason), { reason: created.reason }) }))
+          setSaveState('error')
+          setSaveError(t(reasonKey(created.reason), { reason: created.reason }))
+          setSending(false)
+          return
+        }
+        const made = createdIdOf(created.res, createId)
+        if (!made.ok || !made.id) {
+          setSaveState('error')
+          setSaveError(t(reasonKey(made.reason ?? 'jmap/created-id-missing'), { reason: made.reason ?? '' }))
+          toast.error(t('mail.compose.draftNotCreated'))
+          setSending(false)
+          return
+        }
+        submitId = made.id
+        draftIdRef.current = submitId
       }
       dirtyRef.current = false
-      // 「已交给服务器发送」是事实，但不能盖住两件用户下一步就会撞上的事：
-      // ① 草稿没搬走（服务器不接受提交级联字段，搬这一刀是我们自己补的）；
-      // ② 投递被退回（实测提交后 EmailSubmission/get 马上就能读到 550 原文）。
-      if (sent && !sent.movedToSent) toast.warning(t('mail.compose.sentButDraftStays'))
-      else toast.success(t('mail.compose.sent'))
-      const rejected = deliverySummary(sent?.delivery).rejected
-      if (rejected.length > 0) {
-        const first = rejected[0]
-        const detail = first.reply || t('mail.compose.deliveryNoReason')
-        toast.error(
-          // 变量名不能叫 count：i18next 见到 count 就去查 `<key>_one`/`_other`，
-          // 只有裸键时英文会把缺键的原文印到屏上（框架的「设置 > 安全」那两个下拉今天就是这么坏的）。
-          // 这条本来就只在 >1 时用，复数不需要引擎判断。
-          rejected.length > 1
-            ? t('mail.compose.deliveryRejectedMany', { total: rejected.length, to: first.to, detail })
-            : t('mail.compose.deliveryRejected', { to: first.to, detail }),
-        )
-      }
       onSettled?.()
-      onOpenChange(false)
+      pendingSendRef.current = window.setTimeout(() => {
+        void commitSend(accId, submitId, idId)
+      }, UNDO_SEND_MS)
+      toast(t('mail.compose.sendingIn', { seconds: Math.round(UNDO_SEND_MS / 1000) }), {
+        duration: UNDO_SEND_MS,
+        action: { label: t('mail.compose.undoSend'), onClick: undoSend },
+      })
     } catch (e) {
-      // 原因优先：框架的 ApiError extends Error，机器可读原因就在 .message 上（没有 type/detail 字段），
-      // 老写法只读 problem.detail/problem.type 等于任何失败都只剩「请稍后重试」。
-      const reason = e instanceof Error ? e.message : ''
-      if (isStateMismatch(e)) {
-        // 发送路径撞上过期 token 同样要清零，否则下次发送还是同一个值
-        stateRef.current = null
-        toast.error(t('mail.compose.stateConflictFailed'))
-      } else {
-        toast.error(reason ? t('mail.compose.sendFailedReason', { reason: t(reasonKey(reason), { reason }) }) : t('mail.compose.sendFailed'))
-      }
-    } finally {
+      // 原因优先：框架的 ApiError extends Error，机器可读原因就在 .message 上。
       setSending(false)
+      const reason = e instanceof Error ? e.message : ''
+      toast.error(reason ? t('mail.compose.sendFailedReason', { reason: t(reasonKey(reason), { reason }) }) : t('mail.compose.sendFailed'))
     }
   }
 
   const onClose = (next: boolean) => {
+    // 倒计时期间不关窗：内容已落盘但还没提交，关闭会让用户以为已经发出。
+    if (pendingSendRef.current) {
+      toast.info(t('mail.compose.undoHint'))
+      return
+    }
     if (next) {
       onOpenChange(true)
       return
@@ -739,6 +809,7 @@ export function Composer({
       }
     >
       <div
+        ref={formRef}
         onDragOver={(e) => {
           e.preventDefault()
           e.dataTransfer.dropEffect = 'copy'
