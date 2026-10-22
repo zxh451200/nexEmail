@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertOctagon, Archive, CheckCheck, CornerDownRight, Folder, Inbox, MailOpen, MailX, Plus, RefreshCw, Search, Star, Trash2, X } from 'lucide-react'
+import { AlertOctagon, Archive, CheckCheck, Clock, CornerDownRight, Folder, Inbox, MailOpen, MailX, Plus, RefreshCw, Search, Star, Trash2, X } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -71,6 +71,7 @@ import type { ThreadEmailInput, ThreadRow } from './threads'
 import { buildThreadTrees, threadRows } from './threads'
 import ReaderView from './ReaderView'
 import Composer, { type ComposerSeed } from './Composer'
+import ScheduledDialog from './ScheduledDialog'
 import OooCard from './OooCard'
 import MailboxManager from './MailboxManager'
 
@@ -243,6 +244,7 @@ export default function MailPage() {
   const [composerMinimized, setComposerMinimized] = useState(false)
   const [composerSeed, setComposerSeed] = useState<ComposerSeed>({})
   const [oooOpen, setOooOpen] = useState(false)
+  const [scheduledOpen, setScheduledOpen] = useState(false)
   const listRef = useRef<HTMLDivElement | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const contextMenuRef = useRef<HTMLDivElement | null>(null)
@@ -1486,6 +1488,12 @@ export default function MailPage() {
           {t('mail.ooo.title')}
         </Button>
       ) : null}
+      <Can perm="mail:use">
+        <Button type="button" variant="outline" onClick={() => setScheduledOpen(true)}>
+          <Clock className="me-1 h-4 w-4" aria-hidden="true" />
+          {t('mail.scheduledList.button')}
+        </Button>
+      </Can>
       {selected.length > 0 ? (
         <Button type="button" variant="ghost" onClick={() => setSelected([])}>
           <X className="me-1 h-4 w-4" aria-hidden="true" />
@@ -1521,6 +1529,7 @@ export default function MailPage() {
     />
   )
   const oooNode = <ResponsiveOoo open={oooOpen} onOpenChange={setOooOpen} accountId={accountId} />
+  const scheduledNode = <ScheduledDialog open={scheduledOpen} onOpenChange={setScheduledOpen} />
 
   if (isMobile) {
     // 手机：卡片列表 + 全屏阅读
@@ -1532,6 +1541,7 @@ export default function MailPage() {
           </div>
           {composerNode}
           {oooNode}
+          {scheduledNode}
           {contextMenuNode}
         </>
       )
@@ -1557,6 +1567,7 @@ export default function MailPage() {
         {listNode}
         {composerNode}
         {oooNode}
+        {scheduledNode}
         {contextMenuNode}
       </PageContainer>
     )
@@ -1592,6 +1603,7 @@ export default function MailPage() {
       </div>
       {composerNode}
       {oooNode}
+      {scheduledNode}
       {contextMenuNode}
     </PageContainer>
   )

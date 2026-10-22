@@ -567,3 +567,37 @@ export function toJmapDateTime(iso: string | null | undefined): string | null {
   if (Number.isNaN(d.getTime())) return null
   return d.toISOString()
 }
+
+/* ------------------------------- 定时发送 ------------------------------- */
+
+export interface ScheduledSend {
+  id: string
+  subject: string
+  /** RFC3339（UTC） */
+  sendAt: string
+  status: 'pending' | 'sending' | 'sent' | 'failed' | 'canceled'
+  draftEmailId: string
+  error?: string
+}
+
+export interface ScheduledSendInput {
+  accountId: Id
+  draftEmailId: Id
+  identityId: Id
+  sentMailboxId?: Id | null
+  subject: string
+  /** RFC3339（UTC） */
+  sendAt: string
+}
+
+export function listScheduledSends(): Promise<ScheduledSend[]> {
+  return api.get<ScheduledSend[]>('/mail/scheduled')
+}
+
+export function createScheduledSend(input: ScheduledSendInput): Promise<ScheduledSend> {
+  return api.post<ScheduledSend>('/mail/scheduled', input)
+}
+
+export function cancelScheduledSend(id: Id): Promise<unknown> {
+  return api.del(`/mail/scheduled/${encodeURIComponent(String(id))}`)
+}

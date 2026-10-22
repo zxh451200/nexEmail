@@ -122,6 +122,13 @@ func (module) Register(r *gin.RouterGroup, d *core.Deps) {
 		response.OK(c, list)
 	})
 
+	// 定时发送：草稿已存在邮件服务器，本服务只存任务并在到点提交。
+	sched := newScheduledService(d.DB, d.Log, svc, px)
+	sched.Start(d.OnClose)
+	r.GET("/mail/scheduled", core.Perm("mail:use"), lim, sched.List)
+	r.POST("/mail/scheduled", core.Perm("mail:use"), lim, scheduledAudit("create"), sched.Create)
+	r.DELETE("/mail/scheduled/:id", core.Perm("mail:use"), lim, scheduledAudit("cancel"), sched.Cancel)
+
 	// 收件人补全：走邮箱台账，不走后台用户表（GET /users 要 user:list，
 	// 而「能把邮件发给同事」不该以「能翻后台用户」为前提）。只回显示名与地址。
 	r.GET("/mail/recipients", core.Perm("mail:use"), lim, func(c *gin.Context) {

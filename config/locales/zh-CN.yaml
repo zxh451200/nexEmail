@@ -2,6 +2,7 @@
 # error.unavailable：邮箱服务（Stalwart）没配或取不到 session 时的提示。
 error:
   unavailable: 邮箱服务暂时不可用，请稍后再试
+  conflict: 当前状态不允许此操作
   # 附件被代理拒掉的几种原因：以前全挤在 error.bad_request 一句话里，
   # 用户不知道该改文件名、该压缩、还是该换个文件。
   attachment_type: 附件缺少文件类型，请重新选择文件后再上传

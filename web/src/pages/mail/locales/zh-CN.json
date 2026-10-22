@@ -165,6 +165,25 @@
       "hint": "Ctrl/⌘+Enter 发送",
       "placeholder": "输入回复…"
     },
+    "scheduledList": {
+      "title": "定时发送",
+      "button": "定时发送",
+      "loading": "正在读取定时任务…",
+      "failed": "定时任务读取失败",
+      "empty": "没有待发送的定时邮件",
+      "emptyHint": "在写信框里选择「定时发送」即可安排。",
+      "cancel": "取消定时",
+      "cancelConfirmTitle": "取消这封定时邮件？",
+      "cancelConfirmBody": "邮件会留在草稿箱，不会发出。",
+      "cancelled": "已取消定时发送",
+      "cancelFailed": "取消定时失败",
+      "error": "原因：{{reason}}",
+      "status": {
+        "pending": "等待发送",
+        "sending": "发送中",
+        "failed": "发送失败"
+      }
+    },
     "compose": {
       "title": "新邮件",
       "titleDraft": "编辑草稿",
@@ -219,6 +238,12 @@
       "undoSend": "撤销",
       "sendUndone": "已撤销发送，邮件保存在草稿箱",
       "undoHint": "发送倒计时中，请先撤销或等待",
+      "schedule": "定时发送",
+      "scheduleAt": "发送时间",
+      "scheduleConfirm": "确认定时",
+      "scheduled": "已定时，将于 {{at}} 发送",
+      "scheduleInvalid": "请选择未来的时间",
+      "scheduleFailed": "定时失败，请稍后重试",
       "expand": "展开",
       "close": "关闭",
       "forgotAttachmentTitle": "看起来忘了加附件",

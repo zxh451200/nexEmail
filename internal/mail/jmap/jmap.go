@@ -7,11 +7,13 @@
 package jmap
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -124,6 +126,35 @@ func trimAdminBase(raw string) string {
 }
 
 // SessionFor 取上游 session 文档（含端点模板），按凭据短期缓存。
+// Call 是服务端内部（定时发送 worker）使用的 JMAP 调用入口：
+// 凭据由调用方从台账取出，响应体原样返回；不经过浏览器的 /mail/jmap 路由。
+func (p *Proxy) Call(ctx context.Context, cred string, body []byte) (int, []byte, error) {
+	if p.base == "" {
+		return 0, nil, ErrNotConfigured
+	}
+	s, err := p.session(ctx, cred)
+	if err != nil {
+		return 0, nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.api, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, ErrUpstream
+	}
+	req.Header.Set("Authorization", basicHeader(cred))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := p.hc.Do(req)
+	if err != nil {
+		return 0, nil, ErrUpstream
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, p.opts.MaxCall))
+	if err != nil {
+		return resp.StatusCode, nil, ErrUpstream
+	}
+	return resp.StatusCode, data, nil
+}
+
 func (p *Proxy) SessionFor(ctx context.Context, cred string) (map[string]any, error) {
 	s, err := p.session(ctx, cred)
 	if err != nil {

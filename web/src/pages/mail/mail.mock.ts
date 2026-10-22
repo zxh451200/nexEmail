@@ -1523,3 +1523,49 @@ defineMock([
     },
   },
 ])
+
+/* ------------------------------ 定时发送 ------------------------------ */
+interface MockScheduled {
+  id: string
+  subject: string
+  sendAt: string
+  status: 'pending' | 'sending' | 'sent' | 'failed' | 'canceled'
+  draftEmailId: string
+  error?: string
+}
+const scheduledSends: MockScheduled[] = []
+
+defineMock([
+  {
+    method: 'GET',
+    url: '/mail/scheduled',
+    handler: () => scheduledSends.filter((row) => row.status !== 'canceled'),
+  },
+  {
+    method: 'POST',
+    url: '/mail/scheduled',
+    handler: ({ body }) => {
+      const sendAt = String(body?.sendAt ?? '')
+      if (!sendAt || Number.isNaN(Date.parse(sendAt))) return mockError(400, 'bad sendAt')
+      const row: MockScheduled = {
+        id: genId(),
+        subject: String(body?.subject ?? ''),
+        sendAt,
+        status: 'pending',
+        draftEmailId: String(body?.draftEmailId ?? ''),
+      }
+      scheduledSends.push(row)
+      return row
+    },
+  },
+  {
+    method: 'DELETE',
+    url: '/mail/scheduled/:id',
+    handler: ({ params }) => {
+      const row = scheduledSends.find((x) => x.id === params.id)
+      if (!row) return mockError(404, 'scheduled send not found')
+      row.status = 'canceled'
+      return { id: row.id }
+    },
+  },
+])

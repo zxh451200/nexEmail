@@ -11,7 +11,7 @@
  * · 发送：Email/set 建 draft → 同一批用 #创建id 引用 → EmailSubmission/set create。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Check, FileClock, Loader2, Minimize2, Paperclip, PenLine, Plus, Send, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Check, Clock, FileClock, Loader2, Minimize2, Paperclip, PenLine, Plus, Send, Trash2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useConfirm } from '@/framework/components/ConfirmDialog'
@@ -24,6 +24,7 @@ import { Textarea } from '@/framework/ui/textarea'
 import { cn } from '@/lib/utils'
 import {
   createdIdOf,
+  createScheduledSend,
   deliverySummary,
   exceedsAttachmentLimit,
   formatBytes,
@@ -44,6 +45,11 @@ import { shouldWarnMissingAttachment } from './composecheck'
 const AUTOSAVE_MS = 900
 /** 发送前撤销窗口：草稿先落盘，倒计时结束才提交 */
 const UNDO_SEND_MS = 5000
+
+function localDateTimeInput(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
+}
 
 export type ComposerSaveState = 'idle' | 'saving' | 'saved' | 'error'
 
@@ -193,7 +199,7 @@ export function Composer({
   onSettled,
   onDraftChange,
 }: ComposerProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const confirm = useConfirm()
   const [to, setTo] = useState<EmailAddress[]>(seed.to ?? [])
   const [cc, setCc] = useState<EmailAddress[]>(seed.cc ?? [])
@@ -209,6 +215,8 @@ export function Composer({
   const [signatureChoice, setSignatureChoice] = useState<boolean | null>(null)
   /** 纯文本编辑模式：编辑 text，发送时再转成转义后的 HTML */
   const [plainText, setPlainText] = useState(false)
+  const [scheduleOpen, setScheduleOpen] = useState(false)
+  const [scheduleAt, setScheduleAt] = useState(() => localDateTimeInput(new Date(Date.now() + 3600_000)))
   const [saveState, setSaveState] = useState<ComposerSaveState>('idle')
   const [saveError, setSaveError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
@@ -248,6 +256,8 @@ export function Composer({
     setIncludeQuote(true)
     setSignatureChoice(null)
     setPlainText(false)
+    setScheduleOpen(false)
+    setScheduleAt(localDateTimeInput(new Date(Date.now() + 3600_000)))
     draftIdRef.current = seed.draftEmailId ?? null
     stateRef.current = null
     dirtyRef.current = false
@@ -539,6 +549,100 @@ export function Composer({
     scheduleSave()
   }
 
+  /** 把当前内容写进草稿箱；定时发送与立即发送共用这一条，避免两个版本漂移。 */
+  const persistDraft = async (
+    payload: DraftPayload,
+  ): Promise<{ ok: true; id: Id } | { ok: false; reason: string; conflicted?: boolean }> => {
+    if (!accountId) return { ok: false, reason: 'mail/no-account' }
+    const existing = draftIdRef.current
+    if (existing) {
+      const pushed = await writeDraft(accountId, { updateId: existing, payload })
+      if (!pushed.ok) return { ok: false, reason: pushed.reason, conflicted: pushed.conflicted }
+      const id = pushed.emailId ?? existing
+      draftIdRef.current = id
+      if (pushed.leftover) toast.info(t('mail.compose.draftCopyLeft'))
+      return { ok: true, id }
+    }
+    const createId = `send-${Date.now().toString(36)}`
+    const created = await writeDraft(accountId, { createId, payload })
+    if (!created.ok) return { ok: false, reason: created.reason }
+    const made = createdIdOf(created.res, createId)
+    if (!made.ok || !made.id) return { ok: false, reason: made.reason ?? 'jmap/created-id-missing' }
+    draftIdRef.current = made.id
+    return { ok: true, id: made.id }
+  }
+
+  const scheduleSend = async () => {
+    if (!accountId) return
+    if (!to.length && !cc.length && !bcc.length) {
+      toast.error(t('mail.compose.needRecipient'))
+      return
+    }
+    const uploading = attachments.filter((a) => a.state === 'uploading').length
+    if (uploading > 0) {
+      toast.error(t('mail.compose.attachUploading', { n: uploading }))
+      return
+    }
+    const failedAtt = attachments.filter((a) => a.state === 'error').length
+    if (failedAtt > 0) {
+      toast.error(t('mail.compose.attachFailed', { n: failedAtt }))
+      return
+    }
+    if (!identityId) {
+      toast.error(t('mail.compose.noIdentity'))
+      return
+    }
+    if (!draftsMailboxId) {
+      toast.error(t('mail.compose.noDraftsMailbox'))
+      return
+    }
+    const at = new Date(scheduleAt)
+    if (Number.isNaN(at.getTime()) || at.getTime() < Date.now() + 30_000) {
+      toast.error(t('mail.compose.scheduleInvalid'))
+      return
+    }
+    const payload = buildPayload(true)
+    if (!payload) return
+    if (saveTimer.current) {
+      window.clearTimeout(saveTimer.current)
+      saveTimer.current = null
+    }
+    setSending(true)
+    try {
+      const saved = await persistDraft(payload)
+      if (!saved.ok) {
+        toast.error(
+          saved.conflicted
+            ? t('mail.compose.stateConflictFailed')
+            : t('mail.compose.sendFailedReason', { reason: t(reasonKey(saved.reason), { reason: saved.reason }) }),
+        )
+        setSending(false)
+        return
+      }
+      dirtyRef.current = false
+      await createScheduledSend({
+        accountId,
+        draftEmailId: saved.id,
+        identityId,
+        sentMailboxId: sentMailboxId ?? null,
+        subject,
+        sendAt: at.toISOString(),
+      })
+      onSettled?.()
+      setScheduleOpen(false)
+      setSending(false)
+      onOpenChange(false)
+      toast.success(
+        t('mail.compose.scheduled', {
+          at: new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(at),
+        }),
+      )
+    } catch {
+      setSending(false)
+      toast.error(t('mail.compose.scheduleFailed'))
+    }
+  }
+
   /** 倒计时结束后的真正提交；草稿已经在倒计时开始前落盘 */
   const commitSend = async (accId: Id, submitId: Id, idId: Id) => {
     pendingSendRef.current = null
@@ -634,45 +738,19 @@ export function Composer({
     setSending(true)
     try {
       // 撤销发送的前提是内容已经安全落盘：先写草稿，再开始 5 秒倒计时。
-      let submitId: Id
-      const existing = draftIdRef.current
-      if (existing) {
-        const pushed = await writeDraft(accId, { updateId: existing, payload })
-        if (!pushed.ok) {
-          toast.error(
-            pushed.conflicted
-              ? t('mail.compose.stateConflictFailed')
-              : t('mail.compose.sendFailedReason', { reason: t(reasonKey(pushed.reason), { reason: pushed.reason }) }),
-          )
-          setSaveState('error')
-          setSaveError(pushed.conflicted ? t('mail.compose.stateConflictFailed') : t(reasonKey(pushed.reason), { reason: pushed.reason }))
-          setSending(false)
-          return
-        }
-        submitId = pushed.emailId ?? existing
-        draftIdRef.current = submitId
-        if (pushed.leftover) toast.info(t('mail.compose.draftCopyLeft'))
-      } else {
-        const createId = `send-${Date.now().toString(36)}`
-        const created = await writeDraft(accId, { createId, payload })
-        if (!created.ok) {
-          toast.error(t('mail.compose.sendFailedReason', { reason: t(reasonKey(created.reason), { reason: created.reason }) }))
-          setSaveState('error')
-          setSaveError(t(reasonKey(created.reason), { reason: created.reason }))
-          setSending(false)
-          return
-        }
-        const made = createdIdOf(created.res, createId)
-        if (!made.ok || !made.id) {
-          setSaveState('error')
-          setSaveError(t(reasonKey(made.reason ?? 'jmap/created-id-missing'), { reason: made.reason ?? '' }))
-          toast.error(t('mail.compose.draftNotCreated'))
-          setSending(false)
-          return
-        }
-        submitId = made.id
-        draftIdRef.current = submitId
+      const saved = await persistDraft(payload)
+      if (!saved.ok) {
+        toast.error(
+          saved.conflicted
+            ? t('mail.compose.stateConflictFailed')
+            : t('mail.compose.sendFailedReason', { reason: t(reasonKey(saved.reason), { reason: saved.reason }) }),
+        )
+        setSaveState('error')
+        setSaveError(saved.conflicted ? t('mail.compose.stateConflictFailed') : t(reasonKey(saved.reason), { reason: saved.reason }))
+        setSending(false)
+        return
       }
+      const submitId = saved.id
       dirtyRef.current = false
       onSettled?.()
       pendingSendRef.current = window.setTimeout(() => {
@@ -770,6 +848,71 @@ export function Composer({
     )
   })()
 
+  const footerNode = scheduleOpen ? (
+    <div className="flex w-full flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs text-muted-foreground">{t('mail.compose.scheduleAt')}</span>
+        <Input
+          type="datetime-local"
+          className="w-auto"
+          value={scheduleAt}
+          min={localDateTimeInput(new Date(Date.now() + 60_000))}
+          onChange={(e) => setScheduleAt(e.target.value)}
+          disabled={sending}
+          aria-label={t('mail.compose.scheduleAt')}
+        />
+      </div>
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="ghost" className="h-11 md:h-9" onClick={() => setScheduleOpen(false)} disabled={sending}>
+          {t('common.cancel')}
+        </Button>
+        <Button type="button" className="h-11 md:h-9" onClick={() => void scheduleSend()} disabled={sending || !scheduleAt}>
+          {sending ? <Loader2 className="me-1 h-4 w-4 animate-spin" aria-hidden="true" /> : <Clock className="me-1 h-4 w-4" aria-hidden="true" />}
+          {t('mail.compose.scheduleConfirm')}
+        </Button>
+      </div>
+    </div>
+  ) : (
+    <div className="flex w-full flex-wrap items-center gap-2">
+      {saveBadge}
+      <div className="ms-auto flex items-center gap-2">
+        <Button
+          type="button"
+          variant="ghost"
+          className="h-11 md:h-9"
+          onClick={() => void minimize()}
+          disabled={!accountId || sending || saveState === 'saving'}
+        >
+          <Minimize2 className="me-1 h-4 w-4" aria-hidden="true" />
+          {t('mail.compose.minimize')}
+        </Button>
+        <Button type="button" variant="outline" className="h-11 md:h-9" onClick={() => void doSave(false)} disabled={!accountId || sending}>
+          {t('mail.compose.saveDraft')}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          className="h-11 md:h-9"
+          onClick={() => setScheduleOpen(true)}
+          disabled={!accountId || sending || saveState === 'saving'}
+        >
+          <Clock className="me-1 h-4 w-4" aria-hidden="true" />
+          {t('mail.compose.schedule')}
+        </Button>
+        <Button
+          type="button"
+          // 主按钮保持纯色：发送是高频动作，渐变留给真正的品牌位（bg-none 关掉框架默认的品牌渐变底）
+          className="h-11 bg-none bg-primary text-primary-foreground shadow-sm transition-all hover:bg-primary/90 hover:shadow-glow motion-reduce:transition-none md:h-9"
+          onClick={() => void onSend()}
+          disabled={!accountId || sending || saveState === 'saving'}
+        >
+          {sending ? <Loader2 className="me-1 h-4 w-4 animate-spin" aria-hidden="true" /> : <Send className="me-1 h-4 w-4" aria-hidden="true" />}
+          {t('mail.action.send')}
+        </Button>
+      </div>
+    </div>
+  )
+
   return (
     <>
     <ResponsiveDialog
@@ -777,36 +920,7 @@ export function Composer({
       onOpenChange={onClose}
       title={draftIdRef.current ? t('mail.compose.titleDraft') : t('mail.compose.title')}
       size="xl"
-      footer={
-        <div className="flex w-full flex-wrap items-center gap-2">
-          {saveBadge}
-          <div className="ms-auto flex items-center gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              className="h-11 md:h-9"
-              onClick={() => void minimize()}
-              disabled={!accountId || sending || saveState === 'saving'}
-            >
-              <Minimize2 className="me-1 h-4 w-4" aria-hidden="true" />
-              {t('mail.compose.minimize')}
-            </Button>
-            <Button type="button" variant="outline" className="h-11 md:h-9" onClick={() => void doSave(false)} disabled={!accountId || sending}>
-              {t('mail.compose.saveDraft')}
-            </Button>
-            <Button
-              type="button"
-              // 主按钮保持纯色：发送是高频动作，渐变留给真正的品牌位（bg-none 关掉框架默认的品牌渐变底）
-              className="h-11 bg-none bg-primary text-primary-foreground shadow-sm transition-all hover:bg-primary/90 hover:shadow-glow motion-reduce:transition-none md:h-9"
-              onClick={() => void onSend()}
-              disabled={!accountId || sending || saveState === 'saving'}
-            >
-              {sending ? <Loader2 className="me-1 h-4 w-4 animate-spin" aria-hidden="true" /> : <Send className="me-1 h-4 w-4" aria-hidden="true" />}
-              {t('mail.action.send')}
-            </Button>
-          </div>
-        </div>
-      }
+      footer={footerNode}
     >
       <div
         ref={formRef}

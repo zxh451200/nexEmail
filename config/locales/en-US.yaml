@@ -1,6 +1,7 @@
 # Overrides backend message keys (user locale wins over framework, see AGENTS.md section 2).
 error:
   unavailable: Mail service is temporarily unavailable, please try again later
+  conflict: This action is not allowed in the current state
   # Distinct reasons the proxy refuses an attachment. They used to share one
   # error.bad_request, so the user could not tell whether to rename, shrink or re-pick the file.
   attachment_type: The attachment has no file type; please select the file again
