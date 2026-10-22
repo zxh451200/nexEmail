@@ -209,6 +209,19 @@ export function firstUsableAccount(list: MailAccountItem[] | undefined): MailAcc
   return list?.find((a) => a.provisioned && a.stalwartAccountId.trim() !== '')
 }
 
+/** 多账号：优先用用户上次选中的已开通账号，失效/越权则回落到第一个可用账号。 */
+export function chooseMailAccount(
+  list: MailAccountItem[] | undefined,
+  storedId: string | null | undefined,
+): MailAccountItem | undefined {
+  const usable = (list ?? []).filter((a) => a.provisioned && a.stalwartAccountId.trim() !== '')
+  if (storedId) {
+    const hit = usable.find((a) => a.stalwartAccountId === storedId)
+    if (hit) return hit
+  }
+  return usable[0]
+}
+
 /**
  * 把 JMAP 的 problem type（以及我们自己抛的 `jmap/*` token）换成能上界面的文案 key。
  *

@@ -270,13 +270,35 @@ export function useMailAccounts(enabled = true) {
   })
 }
 
-export function useJmapSession(enabled = true) {
+export const SELECTED_ACCOUNT_KEY = 'nexmail-selected-account'
+
+/** 多账号选择只存 Stalwart accountId；换用户/账号失效时由 chooseMailAccount 回落。 */
+export function storedAccountId(): string | null {
+  try {
+    return localStorage.getItem(SELECTED_ACCOUNT_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function storeAccountId(id: string): void {
+  try {
+    localStorage.setItem(SELECTED_ACCOUNT_KEY, id)
+  } catch {
+    // 隐私模式下 localStorage 可能不可写；不阻断切换，只是下次回到第一个账号
+  }
+}
+
+export function useJmapSession(accountId?: string | null, enabled = true) {
   return useQuery({
-    queryKey: ['mail', 'session'],
+    queryKey: ['mail', 'session', accountId ?? 'auto'],
     enabled,
     // session 指向本站代理地址，不含任何 Stalwart 凭据，可长时间复用
     staleTime: 5 * 60_000,
-    queryFn: () => api.get<JmapSession>('/mail/session'),
+    queryFn: () =>
+      api.get<JmapSession>(
+        accountId ? `/mail/session?accountId=${encodeURIComponent(accountId)}` : '/mail/session',
+      ),
   })
 }
 
@@ -518,7 +540,7 @@ export function roleKeyOfMailbox(mb: Mailbox): string | null {
 }
 
 /** 邮件关键字标签、未读/标星判定与列表摘要在 keywords.ts（纯函数，能被 node --test 跑到） */
-export { applyKeywords, createdIdOf, dataPlaneFailureText, deliverySummary, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_SEEN, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome, type DataPlaneErrorLike, type DeliveryEntry, type SetLike } from './keywords'
+export { applyKeywords, chooseMailAccount, createdIdOf, dataPlaneFailureText, deliverySummary, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_SEEN, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome, type DataPlaneErrorLike, type DeliveryEntry, type SetLike } from './keywords'
 
 export function formatBytes(n: number | undefined | null): string {
   if (!n || n < 0) return '0 B'

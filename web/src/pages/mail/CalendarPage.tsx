@@ -10,7 +10,7 @@ import { ResponsiveDialog } from '@/framework/components/ResponsiveDialog'
 import { Button } from '@/framework/ui/button'
 import { Input } from '@/framework/ui/input'
 import { cn } from '@/lib/utils'
-import { accountIdFromSession, firstUsableAccount, sessionHasCapability, useJmapSession, useMailAccounts } from './api'
+import { accountIdFromSession, chooseMailAccount, sessionHasCapability, storedAccountId, useJmapSession, useMailAccounts } from './api'
 import { createEvent, destroyEvent, getCalendars, getEvents, queryEvents, updateEvent, type CalendarEvent } from './calendar'
 import { CAP_CALENDARS } from './jmap'
 import { calendarNameOf, dayKey, eventEnd, eventStart, eventTimeLabel, groupEventsByDay, monthMatrix, monthRange, timeLabel, validateNewEvent } from './calendarView'
@@ -38,8 +38,8 @@ export default function CalendarPage() {
   const qc = useQueryClient()
   const confirm = useConfirm()
   const accounts = useMailAccounts()
-  const session = useJmapSession()
-  const account = useMemo(() => firstUsableAccount(accounts.data), [accounts.data])
+  const account = useMemo(() => chooseMailAccount(accounts.data, storedAccountId()), [accounts.data])
+  const session = useJmapSession(account?.stalwartAccountId, !!account)
   const accountId = useMemo(() => accountIdFromSession(session.data, account?.stalwartAccountId), [session.data, account])
 
   const supported = useMemo(() => sessionHasCapability(session.data, CAP_CALENDARS), [session.data])

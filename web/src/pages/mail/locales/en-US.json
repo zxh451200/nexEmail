@@ -18,6 +18,9 @@
     },
     "menu": "Mailbox",
     "contextMenu": "Message actions",
+    "account": {
+      "switch": "Switch mailbox account"
+    },
     "nav": {
       "mailboxes": "Mail folders"
     },

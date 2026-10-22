@@ -17,10 +17,10 @@ import { cn } from '@/lib/utils'
 import {
   accountIdFromSession,
   applyKeywords,
+  chooseMailAccount,
   dataPlaneFailureText,
   deliverySummary,
   displayNameOf,
-  firstUsableAccount,
   formatBytes,
   formatReceivedAt,
   type SnoozeItem,
@@ -31,6 +31,8 @@ import {
   roleKeyOfMailbox,
   sessionHasCapability,
   snippetFrom,
+  storedAccountId,
+  storeAccountId,
   useJmapSession,
   useMailAccounts,
   type DataPlaneErrorLike,
@@ -226,13 +228,35 @@ export default function MailPage() {
   const confirm = useConfirm()
 
   const accounts = useMailAccounts()
-  const session = useJmapSession()
+  const [pickedAccountId, setPickedAccountId] = useState<string | null>(() => storedAccountId())
   // 只能用「已开通」的那一行：列表第一行可能是没凭据的壳，拿它当账号会得到一个空白邮箱。
-  const account = useMemo(() => firstUsableAccount(accounts.data), [accounts.data])
+  const account = useMemo(() => chooseMailAccount(accounts.data, pickedAccountId), [accounts.data, pickedAccountId])
+  const usableAccounts = useMemo(
+    () => (accounts.data ?? []).filter((a) => a.provisioned && a.stalwartAccountId.trim() !== ''),
+    [accounts.data],
+  )
+  const session = useJmapSession(account?.stalwartAccountId, !!account)
   const accountId = useMemo(
     () => accountIdFromSession(session.data, account?.stalwartAccountId),
     [session.data, account],
   )
+
+  // 切账号后所有「属于某个邮箱」的界面状态必须归零；否则会拿旧 mailboxId/page 去查新账号。
+  const activeStalwartId = account?.stalwartAccountId ?? null
+  useEffect(() => {
+    if (!activeStalwartId) return
+    setMailboxId(null)
+    setPage(1)
+    setSelected([])
+    setOpenEmailId(null)
+    setDraftFilters(EMPTY_FILTERS)
+    setFilters(EMPTY_FILTERS)
+    setComposerOpen(false)
+    setComposerMinimized(false)
+    setScheduledOpen(false)
+    setSnoozeOpen(false)
+    setSnoozeListOpen(false)
+  }, [activeStalwartId])
   // 休假回复是 JMAP 的**可选**能力：上游没在 session 里 advertise 就不要给出入口，
   // 否则点开只会拿到一条 "Unknown capability"，等于在界面上承诺了一个不存在的功能。
   const oooSupported = useMemo(() => sessionHasCapability(session.data, CAP_VACATION), [session.data])
@@ -1496,6 +1520,26 @@ export default function MailPage() {
 
   const headerActions = (
     <div className="flex flex-wrap items-center gap-2">
+      {usableAccounts.length > 1 ? (
+        <select
+          aria-label={t('mail.account.switch')}
+          value={account?.stalwartAccountId ?? ''}
+          onChange={(e) => {
+            const id = e.target.value
+            storeAccountId(id)
+            setPickedAccountId(id)
+            setPickedIdentityId(null)
+          }}
+          className="h-11 max-w-56 rounded-md border border-input bg-background px-2 text-sm text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none md:h-9"
+        >
+          {usableAccounts.map((a) => (
+            <option key={a.stalwartAccountId} value={a.stalwartAccountId}>
+              {a.email}
+              {a.displayName && a.displayName !== a.email ? ` · ${a.displayName}` : ''}
+            </option>
+          ))}
+        </select>
+      ) : null}
       <Can perm="mail:use">
         <Button type="button" onClick={() => startCompose({})}>
           <Plus className="me-1 h-4 w-4" aria-hidden="true" />

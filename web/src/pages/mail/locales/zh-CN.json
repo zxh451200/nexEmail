@@ -18,6 +18,9 @@
     },
     "menu": "邮箱",
     "contextMenu": "邮件操作",
+    "account": {
+      "switch": "切换邮箱账号"
+    },
     "nav": {
       "mailboxes": "邮箱文件夹"
     },

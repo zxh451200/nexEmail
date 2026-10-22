@@ -351,12 +351,13 @@ JMAP 的 set 方法**"调用成功"不等于"对象写成功"**：失败躺在 `
 - 撤销发送：点发送先写草稿，5 秒倒计时内可撤销；撤销后邮件留在草稿箱，倒计时结束才提交。
 - 定时发送：写信框选定时间后，草稿仍保存在 Stalwart，Go 侧 `mail_scheduled_send` 只记录草稿 id、身份、已发送邮箱、时间与主题；worker 每 15 秒抢占到期任务，经现有 JMAP 代理提交，列表可取消。任务表不存正文或凭据；提交失败写 `last_error`，重启时超过 10 分钟仍 `sending` 的任务标失败，避免重复发信。**Rust 邮件服务器未修改。**
 - 稍后处理：邮件右键选时间，移到按需创建的 `Snoozed` 邮箱；Go worker 到点移回收件箱，列表可提前唤醒。任务表 `mail_snooze` 只存邮件 id、时间、收件箱/Snoozed 邮箱 id 与主题，不存正文或凭据；单次最多 50 封。**Rust 邮件服务器未修改。**
+- 多账号切换：同一 NexAdmin 用户的多个已开通邮箱在页头切换；`GET /mail/session?accountId=` 选对应账号，选择记在 localStorage。邮件、日历、客户端配置共用同一选择；切号清空旧 mailbox/page/阅读器状态。后端无需新增接口。
 
 **这一轮仍未做**（是取舍，不是漏了）：会话静音。联系人仍受服务器侧 `ContactCard/get` 限制（读不回 `emails`/`phones`）。
 
 ## 一期显式不做
 
-Sieve 可视化规则编辑器、JMAP Contacts（**实测这版服务器的 `ContactCard/get` 读不回 `emails`/`phones`**，见三期实测表；收件人补全仍走 `GET /mail/recipients`，读的是邮箱台账，不是后台用户表，见「权限码」一节）、S/MIME、多账号切换、PWA 离线、插件/主题、**邮件归档**、独立反病毒引擎、推送（既不下发 EventSource/WebSocket，`PushSubscription/set` 也在数据面被直接拒掉；列表靠轮询刷新）。
+Sieve 可视化规则编辑器、JMAP Contacts（**实测这版服务器的 `ContactCard/get` 读不回 `emails`/`phones`**，见三期实测表；收件人补全仍走 `GET /mail/recipients`，读的是邮箱台账，不是后台用户表，见「权限码」一节）、S/MIME、PWA 离线、插件/主题、**邮件归档**、独立反病毒引擎、推送（既不下发 EventSource/WebSocket，`PushSubscription/set` 也在数据面被直接拒掉；列表靠轮询刷新）。
 
 **日历已不在这个列表里**：三期已落地（列表/月视图、新建/编辑/删除、多日历、跨时区显示），实测形状与取舍见上文「三期」两节。
 

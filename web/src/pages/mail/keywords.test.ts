@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { applyKeywords, createdIdOf, dataPlaneFailureText, destroyOutcome, failedUpdateIds, unreadDeltaByMailbox, deliverySummary, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, REASON_KEYS, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome, type DataPlaneErrorLike } from './keywords.ts'
+import { applyKeywords, chooseMailAccount, createdIdOf, dataPlaneFailureText, destroyOutcome, failedUpdateIds, unreadDeltaByMailbox, deliverySummary, exceedsAttachmentLimit, firstUsableAccount, hasKeyword, isFlagged, isUnread, keywordsLabel, KW_FLAGGED, KW_SEEN, REASON_KEYS, reasonKey, sessionHasCapability, setWriteFailed, snippetFrom, vacationSetOutcome, type DataPlaneErrorLike } from './keywords.ts'
 
 const idt = (k: string) => k
 
@@ -509,6 +509,19 @@ test('failedUpdateIds：notUpdated 里的按失败算，无关的 notUpdated 键
 
 test('failedUpdateIds：空请求不做任何推断', () => {
   assert.deepEqual(failedUpdateIds({}, []), [])
+})
+
+test('多账号选择：上次选中的账号有效就用它，失效/未开通则回落到第一个可用账号', () => {
+  const list = [
+    { id: '1', email: 'a@x', stalwartAccountId: 'a', provisioned: true },
+    { id: '2', email: 'b@x', stalwartAccountId: 'b', provisioned: true },
+    { id: '3', email: 'c@x', stalwartAccountId: 'c', provisioned: false },
+  ] as Parameters<typeof chooseMailAccount>[0]
+  assert.equal(chooseMailAccount(list, 'b')?.stalwartAccountId, 'b')
+  assert.equal(chooseMailAccount(list, 'c')?.stalwartAccountId, 'a')
+  assert.equal(chooseMailAccount(list, 'gone')?.stalwartAccountId, 'a')
+  assert.equal(chooseMailAccount(list, null)?.stalwartAccountId, 'a')
+  assert.equal(chooseMailAccount(undefined, 'b'), undefined)
 })
 
 test('unreadDeltaByMailbox：未读→已读每个所在邮箱各 -1；已读再标已读不计数', () => {

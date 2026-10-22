@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Check, Copy, Info } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { PageContainer, PageHeader } from '@/framework/components/PageHeader'
 import { FormSection } from '@/framework/components/FormLayout'
 import { Button } from '@/framework/ui/button'
-import { displayNameOf, firstUsableAccount, useJmapSession, useMailAccounts } from './api'
+import { chooseMailAccount, displayNameOf, storedAccountId, useJmapSession, useMailAccounts } from './api'
 
 interface Endpoint {
   label: string
@@ -53,9 +53,8 @@ function CopyRow({ label, value }: { label: string; value: string }) {
 export default function ClientSetupPage() {
   const { t } = useTranslation()
   const accounts = useMailAccounts()
-  const session = useJmapSession()
-
-  const usable = firstUsableAccount(accounts.data)
+  const usable = useMemo(() => chooseMailAccount(accounts.data, storedAccountId()), [accounts.data])
+  const session = useJmapSession(usable?.stalwartAccountId, !!usable)
   const email = usable?.email ?? session.data?.username ?? ''
   const accountName = usable?.displayName ?? ''
   // 主机名只能用代理给出的邮件服务主机（GET /mail/session 的 imapHost/smtpHost，
