@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { CalendarDays, Pencil, Plus, Repeat, Trash2 } from 'lucide-react'
+import { CalendarDays, Download, Pencil, Plus, Repeat, Trash2 } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -13,7 +13,8 @@ import { cn } from '@/lib/utils'
 import { accountIdFromSession, chooseMailAccount, sessionHasCapability, storedAccountId, useJmapSession, useMailAccounts } from './api'
 import { createEvent, destroyEvent, getCalendars, getEvents, queryEvents, updateEvent, type CalendarEvent } from './calendar'
 import { CAP_CALENDARS } from './jmap'
-import { calendarNameOf, dayKey, eventEnd, eventStart, eventTimeLabel, groupEventsByDay, monthMatrix, monthRange, timeLabel, validateNewEvent } from './calendarView'
+import { calendarNameOf, dayKey, eventEnd, eventStart, eventTimeLabel, groupEventsByDay, monthMatrix, monthRange, timeLabel, validateNewEvent, weekDays, weekRange } from './calendarView'
+import { toIcs } from './calendarIcs'
 
 const HORIZON_DAYS = 30
 
@@ -44,11 +45,12 @@ export default function CalendarPage() {
 
   const supported = useMemo(() => sessionHasCapability(session.data, CAP_CALENDARS), [session.data])
   const now = useMemo(() => new Date(), [])
-  const [view, setView] = useState<'list' | 'month'>('list')
+  const [view, setView] = useState<'list' | 'month' | 'week'>('list')
   const [cursor, setCursor] = useState(() => new Date(now.getFullYear(), now.getMonth(), 1))
-  // 查询窗口跟着视图走：列表看未来 30 天，月历看整月（多查一点上下月边缘没有意义）
+  // 查询窗口跟着视图走：列表看未来 30 天，月历看整月，周历看整周。
   const range = useMemo(() => {
     if (view === 'month') return monthRange(cursor.getFullYear(), cursor.getMonth())
+    if (view === 'week') return weekRange(cursor)
     return {
       from: localDateTime(new Date(now.getFullYear(), now.getMonth(), now.getDate())),
       to: localDateTime(new Date(now.getTime() + HORIZON_DAYS * 86400_000)),
@@ -93,6 +95,32 @@ export default function CalendarPage() {
   }, [i18n.language])
   const events = useMemo(() => eventsQ.data ?? [], [eventsQ.data])
   const groups = useMemo(() => groupEventsByDay(events), [events])
+  const week = useMemo(() => weekDays(cursor), [cursor])
+  const weekLabel = useMemo(() => {
+    const head = new Intl.DateTimeFormat(i18n.language, { year: 'numeric', month: 'short', day: 'numeric' }).format(week[0])
+    const tail = new Intl.DateTimeFormat(i18n.language, { month: 'short', day: 'numeric' }).format(week[6])
+    return `${head} – ${tail}`
+  }, [week, i18n.language])
+
+  const switchView = (next: 'list' | 'month' | 'week') => {
+    if (next === view) return
+    if (next === 'week') setCursor(new Date(now.getFullYear(), now.getMonth(), now.getDate()))
+    else if (next === 'month') setCursor(new Date(cursor.getFullYear(), cursor.getMonth(), 1))
+    setView(next)
+  }
+
+  const exportIcs = () => {
+    const ics = toIcs(events, { calendarName: t('mail.calendar.menu') })
+    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `calendar-${dayKey(new Date())}.ics`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  }
 
   const [open, setOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -202,11 +230,18 @@ export default function CalendarPage() {
         actions={
           supported ? (
             <div className="flex flex-wrap items-center gap-2">
-              <Button type="button" variant={view === 'list' ? 'default' : 'outline'} onClick={() => setView('list')}>
+              <Button type="button" variant={view === 'list' ? 'default' : 'outline'} onClick={() => switchView('list')}>
                 {t('mail.calendar.viewList')}
               </Button>
-              <Button type="button" variant={view === 'month' ? 'default' : 'outline'} onClick={() => setView('month')}>
+              <Button type="button" variant={view === 'month' ? 'default' : 'outline'} onClick={() => switchView('month')}>
                 {t('mail.calendar.viewMonth')}
+              </Button>
+              <Button type="button" variant={view === 'week' ? 'default' : 'outline'} onClick={() => switchView('week')}>
+                {t('mail.calendar.viewWeek')}
+              </Button>
+              <Button type="button" variant="outline" onClick={exportIcs} disabled={events.length === 0}>
+                <Download className="me-1 h-4 w-4" aria-hidden="true" />
+                {t('mail.calendar.exportIcs')}
               </Button>
               <Button type="button" onClick={openCreate} disabled={!defaultCalendar}>
                 <Plus className="me-1 h-4 w-4" aria-hidden="true" />
@@ -269,6 +304,57 @@ export default function CalendarPage() {
                       {list.length > 2 ? <span className="text-[11px] text-muted-foreground">{t('mail.calendar.moreEvents', { n: list.length - 2 })}</span> : null}
                     </div>
                   </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      ) : view === 'week' ? (
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setCursor(new Date(week[0].getFullYear(), week[0].getMonth(), week[0].getDate() - 7))}>
+              {t('mail.calendar.prevWeek')}
+            </Button>
+            <h2 className="text-sm font-medium text-foreground">{weekLabel}</h2>
+            <Button type="button" variant="outline" size="sm" onClick={() => setCursor(new Date(week[6].getFullYear(), week[6].getMonth(), week[6].getDate() + 1))}>
+              {t('mail.calendar.nextWeek')}
+            </Button>
+          </div>
+          {eventsQ.isError ? (
+            <p role="alert" className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+              {t('mail.calendar.failed')}
+            </p>
+          ) : eventsQ.isLoading ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              {t('mail.calendar.loading')}
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-7">
+              {week.map((d, i) => {
+                const key = dayKey(d)
+                const list = eventsByDay.get(key) ?? []
+                const today = key === dayKey(now)
+                return (
+                  <section
+                    key={key}
+                    className={cn(
+                      'flex min-h-32 flex-col gap-1 rounded-lg border p-1.5',
+                      today ? 'border-primary/60 bg-primary/5' : 'border-border bg-card',
+                    )}
+                  >
+                    <h3 className={cn('text-xs font-medium', today ? 'text-primary' : 'text-muted-foreground')}>
+                      {weekdays[i]} <span className="num">{d.getDate()}</span>
+                    </h3>
+                    <ul className="flex flex-col gap-0.5">
+                      {list.slice(0, 5).map((e) => (
+                        <li key={e.id} className="truncate rounded bg-primary/10 px-1 text-[11px] text-foreground">
+                          <span className="num me-1 text-muted-foreground">{eventTimeLabel(e)}</span>
+                          {e.title || t('mail.calendar.untitled')}
+                        </li>
+                      ))}
+                      {list.length > 5 ? <li className="text-[11px] text-muted-foreground">{t('mail.calendar.moreEvents', { n: list.length - 5 })}</li> : null}
+                    </ul>
+                  </section>
                 )
               })}
             </div>

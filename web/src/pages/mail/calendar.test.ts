@@ -12,6 +12,8 @@ import {
   monthRange,
   timeLabel,
   validateNewEvent,
+  weekDays,
+  weekRange,
 } from './calendarView.ts'
 
 test('durationMs：常见 ISO 8601 duration', () => {
@@ -92,6 +94,14 @@ test('eventStart：按事件自己的 timeZone 解释墙上时间（不是浏览
   assert.equal(utc.getTime() - sh.getTime(), 8 * 3600_000, '上海比 UTC 早 8 小时，瞬间应相差 8 小时')
   assert.equal(utc.getUTCHours(), 10)
   assert.equal(sh.getUTCHours(), 2)
+})
+
+test('周视图：周日起始 7 天，查询窗口到下周零时', () => {
+  const days = weekDays(new Date(2026, 10, 4)) // 2026-11-04 周三
+  assert.equal(days.length, 7)
+  assert.equal(days[0].getDay(), 0)
+  assert.deepEqual(days.map(dayKey), ['2026-11-01', '2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05', '2026-11-06', '2026-11-07'])
+  assert.deepEqual(weekRange(new Date(2026, 10, 4)), { from: '2026-11-01T00:00:00', to: '2026-11-08T00:00:00' })
 })
 
 test('eventStart：没有 timeZone 或解析不了时的兜底', () => {

@@ -234,6 +234,8 @@ NEXADMIN_MAIL_URL=<base> NEXADMIN_MAIL_SPIKE_ACCOUNT=<id> NEXADMIN_MAIL_SPIKE_CR
 
   另加了**月视图**（列表 ↔ 月历切换）：纯前端 6×7 网格（周日起始、上下月灰显、每格最多两条事件 + “还有 N 个”），查询窗口随视图切换（列表=未来 30 天，月历=整月）。纯逻辑 `monthMatrix`/`monthRange` 在 `calendarView.ts`，闸在 `calendar.test.ts`；浏览器验证：月视图 42 个日格、事件落在 22 日显示「10:00 周会」、切上月标题变 2026年9月。
 
+  **2026-10-23 增强**：周视图（周日起始 7 列、上一周/下一周）与导出 `.ics`（UTC 的 `DTSTART/DTEND`、VCALENDAR/VEVENT；重复规则目前只展示、不展开成 RRULE）。纯逻辑在 `calendarView.ts` 的 `weekDays/weekRange` 与 `calendarIcs.ts`，闸在 `calendar.test.ts`、`calendarIcs.test.ts`；浏览器验证：周视图 7 个日列、导出文件含合法 VCALENDAR/VEVENT。
+
   **事件时间按自己的 `timeZone` 换算**：`start` 是墙上时间，以前直接 `Date.parse` 会当成浏览器本地时间——别的时区创建的事件会整体偏几小时。现在 `eventStart` 用 Intl 反解目标时区的偏移再换算（`calendarView.ts`），无 `timeZone` 时按 RFC 8984 解释为本地时间；DST 切换那一小时是这套反解法的固有近似，已在代码里注明。闸：`calendar.test.ts` 的「上海 vs UTC 差 8 小时」「无时区/非法时区兜底」等。
 - **联系人仍是硬阻塞**：`ContactCard/set.create` 带 `emails`/`phones` 能建成功，`ContactCard/get`（默认或显式 `properties`）**都不回这两个字段**；`update {emails}` 也回 `updated:{id:null}` 但读回依旧没有；换 `emailAddresses` 键直接被 `invalidProperties` 拒。→ **在这版服务器上，联系人的邮箱/电话存了读不回，不能做"可编辑联系人"**；要么先查清服务器认的属性（或等上游修复），要么界面只做能读回的名字。
 
@@ -352,7 +354,7 @@ JMAP 的 set 方法**"调用成功"不等于"对象写成功"**：失败躺在 `
 - 定时发送：写信框选定时间后，草稿仍保存在 Stalwart，Go 侧 `mail_scheduled_send` 只记录草稿 id、身份、已发送邮箱、时间与主题；worker 每 15 秒抢占到期任务，经现有 JMAP 代理提交，列表可取消。任务表不存正文或凭据；提交失败写 `last_error`，重启时超过 10 分钟仍 `sending` 的任务标失败，避免重复发信。**Rust 邮件服务器未修改。**
 - 稍后处理：邮件右键选时间，移到按需创建的 `Snoozed` 邮箱；Go worker 到点移回收件箱，列表可提前唤醒。任务表 `mail_snooze` 只存邮件 id、时间、收件箱/Snoozed 邮箱 id 与主题，不存正文或凭据；单次最多 50 封。**Rust 邮件服务器未修改。**
 - 多账号切换：同一 NexAdmin 用户的多个已开通邮箱在页头切换；`GET /mail/session?accountId=` 选对应账号，选择记在 localStorage。邮件、日历、客户端配置共用同一选择；切号清空旧 mailbox/page/阅读器状态。后端无需新增接口。
-- 企业通讯录：本地 `mail_contact` 台账（姓名/邮箱/电话/公司/备注）CRUD，写信收件人补全合并邮箱台账与通讯录；**不接 Stalwart ContactCard**（该版本读不回 `emails`/`phones`）。联系人可按用户私有或勾选共享给本租户；共享联系人对其他同事只读，仅创建者可改/删。接口权限 `mail:use`。
+- 企业通讯录：本地 `mail_contact` 台账（姓名/邮箱/电话/公司/备注）CRUD，支持 CSV 导入/导出；写信收件人补全合并邮箱台账与通讯录。**不接 Stalwart ContactCard**（该版本读不回 `emails`/`phones`）。联系人可按用户私有或勾选共享给本租户；共享联系人对其他同事只读，仅创建者可改/删。接口权限 `mail:use`。
 
 **这一轮仍未做**（是取舍，不是漏了）：会话静音。联系人仍受服务器侧 `ContactCard/get` 限制（读不回 `emails`/`phones`）。
 

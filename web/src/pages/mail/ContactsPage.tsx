@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Pencil, Plus, Search, Trash2, Users } from 'lucide-react'
+import { Download, Pencil, Plus, Search, Trash2, Upload, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useConfirm } from '@/framework/components/ConfirmDialog'
@@ -12,6 +12,7 @@ import { Button } from '@/framework/ui/button'
 import { Input } from '@/framework/ui/input'
 import { Textarea } from '@/framework/ui/textarea'
 import { createContact, deleteContact, listContacts, updateContact, type MailContact, type MailContactInput } from './api'
+import { parseContactsCsv, toContactsCsv } from './contactsCsv'
 
 const EMPTY: MailContactInput = { name: '', email: '', phone: '', company: '', notes: '', shared: false }
 
@@ -25,6 +26,8 @@ export default function ContactsPage() {
   const [editing, setEditing] = useState<MailContact | null>(null)
   const [form, setForm] = useState<MailContactInput>(EMPTY)
   const [saving, setSaving] = useState(false)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const [importing, setImporting] = useState(false)
 
   const contactsQ = useQuery({
     queryKey: ['mail', 'contacts', search],
@@ -60,6 +63,46 @@ export default function ContactsPage() {
       toast.error(t('mail.contacts.saveFailed'))
     } finally {
       setSaving(false)
+    }
+  }
+
+  const exportCsv = () => {
+    const csv = toContactsCsv(contacts)
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `contacts-${new Date().toISOString().slice(0, 10)}.csv`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  }
+
+  const importCsv = async (file: File | undefined) => {
+    if (!file) return
+    setImporting(true)
+    try {
+      const rows = parseContactsCsv(await file.text())
+      if (rows.length === 0) {
+        toast.error(t('mail.contacts.importEmpty'))
+        return
+      }
+      let ok = 0
+      for (const row of rows) {
+        try {
+          await createContact(row)
+          ok += 1
+        } catch {
+          // 单行失败不阻断其余行；数量在结果里交代。
+        }
+      }
+      await qc.invalidateQueries({ queryKey: ['mail', 'contacts'] })
+      if (ok === rows.length) toast.success(t('mail.contacts.imported', { n: ok }))
+      else toast.warning(t('mail.contacts.importPartial', { n: rows.length, failed: rows.length - ok }))
+    } finally {
+      setImporting(false)
+      if (fileRef.current) fileRef.current.value = ''
     }
   }
 
@@ -106,10 +149,28 @@ export default function ContactsPage() {
         title={t('mail.contacts.title')}
         description={t('mail.contacts.description')}
         actions={
-          <Button type="button" onClick={openCreate}>
-            <Plus className="me-1 h-4 w-4" aria-hidden="true" />
-            {t('mail.contacts.create')}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="outline" onClick={exportCsv} disabled={contacts.length === 0}>
+              <Download className="me-1 h-4 w-4" aria-hidden="true" />
+              {t('mail.contacts.exportCsv')}
+            </Button>
+            <Button type="button" variant="outline" onClick={() => fileRef.current?.click()} disabled={importing}>
+              <Upload className="me-1 h-4 w-4" aria-hidden="true" />
+              {t('mail.contacts.importCsv')}
+            </Button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".csv,text/csv"
+              className="sr-only"
+              aria-label={t('mail.contacts.importCsv')}
+              onChange={(e) => void importCsv(e.target.files?.[0])}
+            />
+            <Button type="button" onClick={openCreate}>
+              <Plus className="me-1 h-4 w-4" aria-hidden="true" />
+              {t('mail.contacts.create')}
+            </Button>
+          </div>
         }
       />
       <div className="flex flex-wrap items-center gap-2">

@@ -167,3 +167,20 @@ export function monthRange(year: number, month: number): { from: string; to: str
   const to = `${next.getFullYear()}-${p(next.getMonth() + 1)}-01T00:00:00`
   return { from, to }
 }
+
+/** 周视图：以周日为一周起点，返回给定日期所在周的 7 天 */
+export function weekDays(date: Date): Date[] {
+  const start = new Date(date.getFullYear(), date.getMonth(), date.getDate() - date.getDay())
+  return Array.from({ length: 7 }, (_, i) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + i))
+}
+
+/** 某周的查询窗口：[周日 00:00, 下周日 00:00) 的墙上时间串 */
+export function weekRange(date: Date): { from: string; to: string } {
+  const days = weekDays(date)
+  const wall = (d: Date) => {
+    const p = (n: number) => String(n).padStart(2, '0')
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T00:00:00`
+  }
+  const after = new Date(days[6].getFullYear(), days[6].getMonth(), days[6].getDate() + 1)
+  return { from: wall(days[0]), to: wall(after) }
+}
