@@ -39,7 +39,7 @@ import RecipientsInput from './RecipientsInput'
 import { saveDraft, sendFromDraft, type DraftPayload, type SetResponseLike } from './jmap'
 import { appendSignature, bodyHasSignature, signatureParts } from './signature'
 import { bodySource, textToHtml } from './composebody'
-import { mentionsAttachment } from './composecheck'
+import { shouldWarnMissingAttachment } from './composecheck'
 
 const AUTOSAVE_MS = 900
 
@@ -101,6 +101,9 @@ export interface ComposerProps {
   onIdentityChange?: (id: Id) => void
   /** 代理下发的单附件上限（字节）。缺省时不在本地拦，交给代理拒 */
   maxAttachmentBytes?: number
+  /** 最小化状态由父层持有：再点「写邮件」时父层可以展开它而不是重置内容 */
+  minimized?: boolean
+  onMinimizedChange?: (minimized: boolean) => void
   /** 草稿箱 mailboxId */
   draftsMailboxId: Id | null
   /** 发送成功后要把草稿从哪个邮箱移走（通常是已发送，或直接销毁） */
@@ -116,6 +119,8 @@ export interface ComposerProps {
 }
 
 interface PendingAttachment extends EmailBodyPart {
+  /** 同一次选择里可能有两份同名文件，回填必须按这个唯一 id，不能按文件名 */
+  uid: string
   /** 上传中 / 失败标记 */
   state: 'uploading' | 'done' | 'error'
   fileName: string
@@ -179,6 +184,8 @@ export function Composer({
   identities,
   onIdentityChange,
   maxAttachmentBytes,
+  minimized = false,
+  onMinimizedChange,
   seed,
   signature: signatureRaw,
   onSettled,
@@ -200,8 +207,6 @@ export function Composer({
   const [signatureChoice, setSignatureChoice] = useState<boolean | null>(null)
   /** 纯文本编辑模式：编辑 text，发送时再转成转义后的 HTML */
   const [plainText, setPlainText] = useState(false)
-  /** 最小化：对话框收起，但组件与状态保留，自动保存继续 */
-  const [minimized, setMinimized] = useState(false)
   const [saveState, setSaveState] = useState<ComposerSaveState>('idle')
   const [saveError, setSaveError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
@@ -238,7 +243,6 @@ export function Composer({
     setIncludeQuote(true)
     setSignatureChoice(null)
     setPlainText(false)
-    setMinimized(false)
     draftIdRef.current = seed.draftEmailId ?? null
     stateRef.current = null
     dirtyRef.current = false
@@ -246,11 +250,6 @@ export function Composer({
     setSaveError(null)
     setAttachments([])
   }, [open, seed])
-
-  // 父层把撰写框关掉（发送完成 / 主动关闭）后，最小化浮条也必须一起消失。
-  useEffect(() => {
-    if (!open) setMinimized(false)
-  }, [open])
 
   const hasBody = html.trim().length > 0 || text.trim().length > 0
 
@@ -453,7 +452,9 @@ export function Composer({
         }))
         continue
       }
+      const uid = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
       const placeholder: PendingAttachment = {
+        uid,
         blobId: '',
         size: file.size,
         type: file.type || 'application/octet-stream',
@@ -465,11 +466,11 @@ export function Composer({
       try {
         const ref = await uploadMailBlob(accountId, file)
         setAttachments((list) =>
-          list.map((a) => (a.fileName === file.name && a.state === 'uploading' ? { ...ref, state: 'done', fileName: file.name } : a)),
+          list.map((a) => (a.uid === uid && a.state === 'uploading' ? { ...ref, uid, state: 'done', fileName: file.name } : a)),
         )
       } catch {
         setAttachments((list) =>
-          list.map((a) => (a.fileName === file.name && a.state === 'uploading' ? { ...a, state: 'error' } : a)),
+          list.map((a) => (a.uid === uid && a.state === 'uploading' ? { ...a, state: 'error' } : a)),
         )
         // 不再自己 toast：请求没设 silent，框架已经把后端那句**具体原因**
         // （类型缺失 / 类型被禁 / 没有可信长度 / 空文件 / 超限）弹出来了。
@@ -484,11 +485,16 @@ export function Composer({
 
   /** 最小化前先落盘；存不上就不收，让用户看到错误而不是把内容藏起来。 */
   const minimize = async () => {
+    // 与发送/关闭一样先取消待触发的自动保存，避免两次首存各建一份草稿。
+    if (saveTimer.current) {
+      window.clearTimeout(saveTimer.current)
+      saveTimer.current = null
+    }
     if (dirtyRef.current) {
       await doSave(true)
       if (dirtyRef.current) return
     }
-    setMinimized(true)
+    onMinimizedChange?.(true)
   }
 
   const toggleBodyFormat = () => {
@@ -532,7 +538,11 @@ export function Composer({
     const readyAttachments = attachments.filter((a) => a.state === 'done').length
     if (readyAttachments === 0) {
       const bodyText = plainText ? text : text || htmlToText(html)
-      if (mentionsAttachment(subject, bodyText)) {
+      // 回复只看正文；新邮件/转发看剥前缀的主题，转发还要看引用正文。
+      const isReply = !!seed.replyTo?.messageId
+      const quoteForCheck =
+        seed.replyTo && !isReply && includeQuote ? quote.text || htmlToText(quote.html) : ''
+      if (shouldWarnMissingAttachment({ subject, body: bodyText, isReply, quote: quoteForCheck })) {
         const proceed = await confirm({
           title: t('mail.compose.forgotAttachmentTitle'),
           description: t('mail.compose.forgotAttachmentBody'),
@@ -634,7 +644,8 @@ export function Composer({
     // `void doSave(true)` 之后立刻关窗，保存失败（网络/上游）时用户的内容连提示都没有就没了。
     void (async () => {
       const id = await doSave(true)
-      if (id) {
+      // doSave 在“已有草稿但本次保存失败”时会返回旧 id；只有内容真的不再脏才算存上了。
+      if (id && !dirtyRef.current) {
         onOpenChange(false)
         return
       }
@@ -727,6 +738,16 @@ export function Composer({
         </div>
       }
     >
+      <div
+        onDragOver={(e) => {
+          e.preventDefault()
+          e.dataTransfer.dropEffect = 'copy'
+        }}
+        onDrop={(e) => {
+          e.preventDefault()
+          void onPickFiles(e.dataTransfer.files)
+        }}
+      >
       <FormLayout className="gap-4">
         <div className="flex min-w-0 items-center gap-2 rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs">
           <span className="shrink-0 text-muted-foreground">{t('mail.compose.from')}</span>
@@ -922,17 +943,7 @@ export function Composer({
         </div>
 
         <div className="flex flex-col gap-2">
-          <div
-            className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/20 px-3 py-2"
-            onDragOver={(e) => {
-              e.preventDefault()
-              e.dataTransfer.dropEffect = 'copy'
-            }}
-            onDrop={(e) => {
-              e.preventDefault()
-              void onPickFiles(e.dataTransfer.files)
-            }}
-          >
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/20 px-3 py-2">
             <Button
               type="button"
               variant="outline"
@@ -993,6 +1004,7 @@ export function Composer({
           ) : null}
         </div>
       </FormLayout>
+      </div>
     </ResponsiveDialog>
     {minimized ? (
       <div
@@ -1004,7 +1016,7 @@ export function Composer({
           {subject.trim() || t('mail.compose.title')}
         </span>
         {saveState === 'error' ? <span className="shrink-0 text-xs text-destructive">{t('mail.compose.saveFailed')}</span> : null}
-        <Button type="button" variant="outline" size="sm" className="h-11 md:h-9" onClick={() => setMinimized(false)} autoFocus>
+        <Button type="button" variant="outline" size="sm" className="h-11 md:h-9" onClick={() => onMinimizedChange?.(false)} autoFocus>
           {t('mail.compose.expand')}
         </Button>
         <Button

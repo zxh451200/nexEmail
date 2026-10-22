@@ -236,6 +236,7 @@ export default function MailPage() {
   const [selected, setSelected] = useState<string[]>([])
   const [openEmailId, setOpenEmailId] = useState<Id | null>(null)
   const [composerOpen, setComposerOpen] = useState(false)
+  const [composerMinimized, setComposerMinimized] = useState(false)
   const [composerSeed, setComposerSeed] = useState<ComposerSeed>({})
   const [oooOpen, setOooOpen] = useState(false)
   const listRef = useRef<HTMLDivElement | null>(null)
@@ -802,6 +803,13 @@ export default function MailPage() {
   }
 
   const startCompose = (seed: ComposerSeed) => {
+    // 单撰写框：已有最小化草稿时先展开它，别用新 seed 把未发送内容重置成孤儿草稿。
+    if (composerOpen && composerMinimized) {
+      setComposerMinimized(false)
+      toast.info(t('mail.compose.minimizedExisting'))
+      return
+    }
+    setComposerMinimized(false)
     setComposerSeed(seed)
     setComposerOpen(true)
   }
@@ -1434,7 +1442,12 @@ export default function MailPage() {
   const composerNode = (
     <Composer
       open={composerOpen}
-      onOpenChange={setComposerOpen}
+      onOpenChange={(open) => {
+        setComposerOpen(open)
+        if (!open) setComposerMinimized(false)
+      }}
+      minimized={composerMinimized}
+      onMinimizedChange={setComposerMinimized}
       accountId={accountId}
       identityId={identityId}
       identities={identities}
